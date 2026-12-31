@@ -67,22 +67,5 @@ for way, name in separate.ways():
     print("way", way, r.returncode, r.stdout.strip(), r.stderr.strip()[-700:])
     if way == "cpu":
         check("the processor can always do it", r.returncode == 0)
-if platform.system() == "Windows":  # no graphics card in this computer, but Windows' own stand-in runs the same steps
-    r = subprocess.run([sys.executable, "-c", """
-import sys, json, time, numpy as np
-sys.path.insert(0, sys.argv[1])
-import onnxruntime as ort
-from loader import separate as P
-print(ort.get_available_providers())
-for kw in ({"device_filter": "any", "performance_preference": "default"}, {"device_id": "0"}, {"device_id": "1"}):
-    o = ort.SessionOptions(); o.enable_mem_pattern = False
-    try:
-        s = ort.InferenceSession(str(P.HERE / "gpu.onnx") if (P.HERE / "gpu.onnx").exists() else "", o, providers=[("DmlExecutionProvider", kw)])
-        t = time.time(); got = P.blocks(s.run(None, {"sound": P.spectrum(P.trial())[1]})[0]); known = np.array(json.loads((P.NET / "trial.json").read_text()))
-        print(kw, s.get_providers(), "like", np.corrcoef(got, known)[0, 1], round(time.time() - t, 1), "s"); break
-    except Exception as e:
-        print(kw, repr(e)[:400])
-""", str(separate.HERE / "win-1")], capture_output=True, encoding="utf-8", errors="replace", timeout=900)
-    print("stand-in:", r.stdout, r.stderr[-1500:])
 print("##[notice]all good" if not bad else f"##[error]{bad}")
 sys.exit(bool(bad))

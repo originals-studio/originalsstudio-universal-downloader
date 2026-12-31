@@ -421,6 +421,30 @@ def test_beat_part_from_a_beat(env, tmp_path):
     assert abs(f["duration"] - (20 - start)) < 0.03
 
 
+def test_voice_and_music_apart(env, tmp_path, monkeypatch):
+    """Named, tagged and tuned like the song itself, from the original sound."""
+    monkeypatch.setenv("OL_NET", "0.5")
+    f = get(tmp_path, "https://fake.test/beat", format="flac", stem="both", section=[10, 20])
+    assert [Path(x["path"]).name for x in f] == [f"[FREE] Lo-fi Type Beat 'ฝนตก' ({n}) 128 BPM F#m [00.00.10-00.00.20].flac" for n in ("Instrumental", "Vocals")]
+    assert all(x["bpm"] == 128 and x["key"] == "F#m" and abs(x["duration"] - 10) < 0.05 for x in f)
+    tags = {k.lower(): v for k, v in streams(f[0]["path"])[1]["format"]["tags"].items()}
+    assert tags["title"].endswith("(Instrumental)")
+
+
+def test_music_alone_in_another_key(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("OL_NET", "0.5")
+    f = get(tmp_path, "https://fake.test/beat", format="orig", stem="music")
+    assert len(f) == 1 and f[0]["path"].endswith(".wav") and streams(f[0]["path"])[0]["audio"]["codec_name"] == "pcm_f32le"
+    f = get(tmp_path / "2", "https://fake.test/beat", format="wav", stem="music", song={"shift": 2, "speed": 1.25})
+    assert "(Instrumental) 160 BPM G#m" in f[0]["path"] and abs(f[0]["duration"] - 32) < 0.1
+
+
+def test_parts_of_a_clip_without_the_voice(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("OL_NET", "0.5")
+    f = get(tmp_path, "https://fake.test/beat", format="mp3", stem="both", split=True)
+    assert len(f) == 4 and {re.search(r"\((\w+)\) 128", x["path"])[1] for x in f} == {"Instrumental", "Vocals"}
+
+
 # ---------------------------------------------------------------- Apple Music links and search by name
 
 APPLE = "https://music.apple.com/th/album/rainy-night/111?i=1001"

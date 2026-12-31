@@ -4,7 +4,7 @@ name: Real machines
 on:
   workflow_dispatch:
   push:
-    paths: [.github/workflows/real-machines.yml, tests/real_machine.py, tests/separator_machine.py, app/loader/**, app/web/**]
+    paths: [.github/workflows/real-machines.yml, tests/real_machine.py, tests/separator_machine.py, tests/dml_stand_in.*, app/loader/**, app/web/**]
 permissions:
   contents: read
 concurrency:
@@ -54,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-14, macos-15-intel, windows-latest, windows-2022]
+        os: [macos-latest, macos-15-intel, windows-latest, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -64,6 +64,25 @@ jobs:
       - run: python -m pip install -q uv && uv venv -q --python 3.12 --python-preference only-managed .v && uv pip install -q --python .v -r app/requirements.txt
       - run: .v/${{ runner.os == 'Windows' && 'Scripts' || 'bin' }}/python tests/separator_machine.py
         shell: bash
+
+  card:  # the graph for graphics cards, on the software card of Windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: |
+          pip install -q numpy onnx certifi
+          curl -sL https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/1.24.4 -o ort.zip && unzip -q ort.zip -d ort
+          python tests/dml_stand_in.py make
+          cp ort/runtimes/win-x64/native/onnxruntime.dll standin/
+      - run: cl -nologo -std:c++17 -EHsc -O2 -Iort/build/native/include tests/dml_stand_in.cpp -Fe:standin/run.exe -link ort/runtimes/win-x64/native/onnxruntime.lib d3d12.lib dxgi.lib dxguid.lib
+        env: { MSYS_NO_PATHCONV: "1" }
+      - run: timeout 1000 standin/run.exe standin/gpu.onnx standin/in.f32 standin/out.f32 151
+      - run: python tests/dml_stand_in.py compare
 
   setup:
     runs-on: ubuntu-latest
