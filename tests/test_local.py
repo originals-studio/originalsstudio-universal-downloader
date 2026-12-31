@@ -516,6 +516,7 @@ def test_the_processor_takes_over(tmp_path, monkeypatch):
     monkeypatch.setattr(P, "network", network)
     monkeypatch.setattr(P, "ways", lambda: [("card", "win"), ("cpu", "win")])
     monkeypatch.setattr(P, "fetch", lambda *a: None)
+    monkeypatch.setattr(P, "keep", lambda **kw: None)
     src = song(tmp_path, 44100, 45)
     r = P._separate(network("card", None), "card", src, {"index": 0, "sample_rate": "44100"}, 45, "voice", tmp_path, lambda *a: None, None, {})
     x, v = numbers(src), numbers(r["voice"])
