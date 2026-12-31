@@ -85,8 +85,9 @@ def test_pictures_of_a_clip(tmp_path):
     s = L.sheet(C / "phone.mp4", tmp_path / "sheet.jpg", 4, 720 / 1280)
     v = streams(tmp_path / "sheet.jpg")[0]
     assert s["count"] == 12 and v["width"] == s["cols"] * s["w"] and v["height"] == s["rows"] * s["h"] and s["h"] > s["w"]
-    w = L.wave(C / "clip.mp4", 6)
-    assert len(w) > 400 and max(w) == 100
+    from loader import engine as E
+    w = E.shape(C / "clip.mp4", 6)
+    assert [len(x) for x in w] == [E.WAVE] * 3 and max(w[0] + w[1]) == 250
 
 
 def test_nothing_is_made_anew_when_it_fits(tmp_path):
