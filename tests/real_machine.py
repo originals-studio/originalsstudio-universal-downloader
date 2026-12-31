@@ -1,0 +1,153 @@
+"""On a real Mac or Windows, with the program already installed: opens it the way a person does, makes files, lets it update
+itself from the real address, and takes pictures.   python tests/real_machine.py PICTURES"""
+import functools
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+print = functools.partial(print, flush=True)
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+WIN = sys.platform == "win32"
+HOME = Path(os.environ["LOCALAPPDATA"]) / "UniversalDownloader" if WIN else Path.home() / "Library/Application Support/UniversalDownloader"
+DATA, INIT, SHOTS = HOME / "data", HOME / "app/loader/__init__.py", Path(sys.argv[1])
+CLIP = "https://raw.githubusercontent.com/mdn/learning-area/main/html/multimedia-and-embedding/video-and-audio-content/rabbit320.mp4"
+ask = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+bad = []
+
+
+def check(name, ok, more=""):
+    print("ok  " if ok else "FAIL", name, more)
+    if not ok:
+        bad.append(name)
+        print(f"::error::{name} {more}")
+
+
+def shot(name):
+    SHOTS.mkdir(exist_ok=True)
+    to = str((SHOTS / f"{name}.png").resolve())
+    if WIN:
+        subprocess.run(["powershell", "-NoProfile", "-Command", "Add-Type -A System.Windows.Forms,System.Drawing; $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; "
+                        f"$i=New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save('{to}')"])
+    else:
+        subprocess.run(["screencapture", "-x", to])
+
+
+def instance():
+    try:
+        return json.loads((DATA / "instance.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def api(name, body=None, limit=150):
+    i = instance()
+    r = urllib.request.Request(f"http://127.0.0.1:{i['port']}/api/{name}", json.dumps(body or {}).encode(), {"X-Token": i["token"]})
+    return json.load(ask(r, timeout=limit))
+
+
+def until(what, ok, limit):
+    end = time.time() + limit
+    while time.time() < end:
+        try:
+            if x := ok():
+                return x
+        except (OSError, KeyError, ValueError):
+            pass
+        time.sleep(0.5)
+    check(what, False, f"not within {limit} s")
+    tail()
+    shot("failed")
+    sys.exit(1)
+
+
+def tail():
+    log = DATA / "log.txt"
+    print("---- log\n" + (log.read_text("utf-8", "replace")[-6000:] if log.exists() else "none"))
+
+
+def start():
+    (DATA / "instance.json").unlink(missing_ok=True)
+    t = time.time()
+    if WIN:
+        os.startfile(HOME / "python/Universal Downloader.exe")
+    else:
+        app = next(p for p in (Path("/Applications/Universal Downloader.app"), Path.home() / "Applications/Universal Downloader.app") if p.exists())
+        subprocess.run(["open", str(app)], check=True)
+    until("it opens", lambda: api("state")["native"], 120)
+    print(f"open after {time.time() - t:.1f} s")
+
+
+def stop():
+    if WIN:
+        subprocess.run(["taskkill", "/F", "/T", "/IM", "Universal Downloader.exe"], capture_output=True)
+    else:
+        subprocess.run(["pkill", "-f", f"{HOME}/venv/bin/python -m loader"])
+    time.sleep(2)
+
+
+def made(ids):
+    jobs = until("files are made", lambda: (lambda js: js if all(j["status"] in ("done", "error") for j in js) else None)([j for j in api("state")["jobs"] if j["id"] in ids]), 240)
+    for j in jobs:
+        files = [Path(f["path"]) for f in j["files"]]
+        check(f"{j['spec']['format']} is made", j["status"] == "done" and all(f.stat().st_size > 1000 for f in files), f"{[f.name for f in files]} {j['error'] or ''}")
+    return jobs
+
+
+print(platform.platform(), platform.machine())
+start()
+time.sleep(8)
+s = api("state")
+print("version", s["version"], "engine", s["engine"], "frame", s["frame"])
+check("its own window", s["native"])
+if WIN:
+    check("the page draws the top of the window", s["frame"] is not None)
+shot("1-open")
+
+v = api("probe", {"url": CLIP})
+check("reads a link", not v.get("error"), v.get("error") or v.get("title"))
+if not v.get("error"):
+    item = {k: v.get(k) for k in ("url", "title", "channel", "thumb", "duration")}
+    got = made([api("add", {"items": [item], "spec": {"format": f, "quality": 1080}})["added"][0] for f in ("mp4", "mp3", "wav")])
+    src = next(f["path"] for j in got if j["spec"]["format"] == "mp4" for f in j["files"])
+    f = api("local", {"paths": [src]})["files"][0]
+    check("reads a file", not f.get("error"), f.get("error") or f["title"])
+    for spec in ({"format": "mp4", "quality": 1080, "shape": "9:16", "fit": "blur", "loud": -14}, {"format": "prores"}):
+        made(api("convert", {"items": [{"id": f["id"]}], "spec": spec})["added"])
+shot("2-files")
+y = api("probe", {"url": "https://www.youtube.com/watch?v=jNQXAC9IVRw"})  # YouTube often turns such computers away, so this only tells
+print("::notice::YouTube from here:", (y.get("error") or {}).get("msg") or y.get("title"))
+
+# an older version, updating itself from the real address
+stop()
+now = re.search(r'"(.+)"', INIT.read_text("utf-8"))[1]
+INIT.write_text(INIT.read_text("utf-8").replace(now, "2.4.9"), "utf-8")
+start()
+check("it is the older one", api("state")["version"] == "2.4.9")
+until("the new version is ready", lambda: api("state")["self"]["ready"] == now, 180)
+time.sleep(2)
+shot("3-ready")
+old, t = instance()["token"], time.time()
+check("asks to open again", api("update_restart") == {"ok": True})
+until("opens again", lambda: instance().get("token", old) != old and api("ping"), 120)
+print(f"open again after {time.time() - t:.1f} s")
+# "now" is written only when the new version's own page has asked for its state
+until("the new version shows its page", lambda: json.loads((DATA / "update.json").read_text("utf-8")).get("now") == now, 90)
+time.sleep(6)
+s = api("state")
+check("it is the new one", s["version"] == now and s["native"], s["version"])
+check("the old one is gone", not (HOME / "app.old").exists() and not (HOME / "update").exists())
+check("the list is still there", len(s["jobs"]) >= 5 if not v.get("error") else True, len(s["jobs"]))
+shot("4-updated")
+stop()
+start()
+check("and opens as usual after that", api("state")["version"] == now)
+stop()
+tail()
+print("::notice::" + (f"{len(bad)} wrong: {', '.join(bad)}" if bad else f"all right on {platform.platform()} {platform.machine()}"))
+sys.exit(bool(bad))
