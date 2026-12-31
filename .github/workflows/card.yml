@@ -11,6 +11,16 @@ concurrency:
   cancel-in-progress: true
 jobs:
   card:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { how: fused, net: gpu.onnx }
+          - { how: alone, net: gpu.onnx }
+          - { how: plain, net: gpu.onnx }
+          - { how: fused, net: cpu.onnx }
+    name: ${{ matrix.how }} ${{ matrix.net }}
+    env: { HOW: "${{ matrix.how }}" }
     runs-on: windows-latest
     timeout-minutes: 25
     defaults: { run: { shell: bash } }
@@ -29,10 +39,6 @@ jobs:
         shell: cmd
       - name: Step by step
         run: |
-          python tests/dml_stand_in.py probe 976
-          timeout 400 standin/run.exe standin/probe.onnx standin/in.f32 standin/probe 151
+          python tests/dml_stand_in.py probe 0 ${{ matrix.net }}
+          timeout 900 standin/run.exe standin/probe.onnx standin/in.f32 standin/probe 151
           python tests/dml_stand_in.py steps
-      - name: Whole
-        run: |
-          timeout 600 standin/run.exe standin/gpu.onnx standin/in.f32 standin/out 151
-          python tests/dml_stand_in.py compare

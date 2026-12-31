@@ -20,16 +20,20 @@ if sys.argv[1] == "make":
     lib = P.fetch("win", lambda p: None)
     for f in lib.rglob("DirectML.dll"):
         (D / "DirectML.dll").write_bytes(f.read_bytes())
-elif sys.argv[1] == "probe":  # the first steps of the graph, each one's answer an output
+elif sys.argv[1] == "probe":  # the graph with more of its steps as answers: the first NODES, or where the blocks end
     import onnx
-    m = onnx.load(D / "gpu.onnx", load_external_data=False)
-    del m.graph.node[int(sys.argv[2]):], m.graph.output[:]
+    m = onnx.load(D / sys.argv[3], load_external_data=False)
+    n = int(sys.argv[2])
+    if n:
+        del m.graph.node[n:]
+    del m.graph.output[:]
     fixed, used = {i.name for i in m.graph.initializer}, {x for n in m.graph.node for x in n.input}
-    for n in m.graph.node:
-        if all(x in fixed for x in n.input):
-            fixed.update(n.output)
-        else:
-            m.graph.output.extend(onnx.helper.make_empty_tensor_value_info(x) for x in n.output)
+    last = max(i for i, x in enumerate(m.graph.node) if x.op_type == "Split" and len(x.output) == 62)
+    for i, x in enumerate(m.graph.node):
+        if all(y in fixed for y in x.input):
+            fixed.update(x.output)
+        elif n or i >= last or (x.op_type == "Add" and not set(x.input) & fixed):
+            m.graph.output.extend(onnx.helper.make_empty_tensor_value_info(y) for y in x.output)
     for i in [i for i in m.graph.initializer if i.name not in used]:
         m.graph.initializer.remove(i)
     onnx.save(m, D / "probe.onnx")

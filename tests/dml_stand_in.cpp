@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <string>
 #include <vector>
 #include "onnxruntime_cxx_api.h"
 #include "dml_provider_factory.h"
@@ -31,6 +32,9 @@ int wmain(int, wchar_t** a) {
         Ort::ThrowOnError(Ort::GetApi().GetExecutionProviderApi("DML", ORT_API_VERSION, reinterpret_cast<const void**>(&api)));
         Ort::ThrowOnError(api->SessionOptionsAppendExecutionProvider_DML1(o, dml.Get(), queue.Get()));
         o.AddConfigEntry("session.disable_cpu_ep_fallback", "1");  // every step has to run on the card
+        const char* how = getenv("HOW"); std::string h = how ? how : "";
+        if (h == "alone") o.AddConfigEntry("ep.dml.disable_graph_fusion", "1");
+        if (h == "plain") o.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
         Ort::Session s(env, a[1], o);
         int64_t frames = _wtoi(a[4]), shape[2] = {frames, 4100};
         std::vector<float> x(frames * 4100);
