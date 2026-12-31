@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="th" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Universal Downloader</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body data-view="empty">
+<div id="silk" class="silk"></div>
+<div id="heat" class="heat"></div>
+<header class="top">
+  <div class="brand"><span id="logo"></span><b>Universal Downloader</b></div>
+  <form id="paste" class="omni">
+    <i data-i="link"></i>
+    <input id="links" type="text" placeholder="วางลิงก์ หรือพิมพ์ชื่อเพื่อค้นหา" aria-label="ลิงก์ หรือชื่อที่จะค้นหา" spellcheck="false" autocomplete="off">
+    <button type="button" class="icon" id="clearBtn" aria-label="ปิดคลิปนี้" title="ปิดคลิปนี้"><i data-i="x"></i></button>
+    <button type="button" class="main" id="pasteBtn">วางลิงก์</button>
+    <div id="offer" class="offer" hidden></div>
+  </form>
+  <div id="picker" class="omni pickbar"></div>
+  <form id="finder" class="omni finder" role="search">
+    <i data-i="find"></i>
+    <input id="search" type="text" placeholder="ค้นหาในไฟล์ ด้วยชื่อ ช่อง โปรเจกต์ หรือแบบไฟล์" aria-label="ค้นหาไฟล์" spellcheck="false" autocomplete="off">
+    <span id="hits" class="dim" role="status"></span>
+    <button type="button" class="icon" id="unfind" aria-label="ล้างคำค้นหา" title="ล้างคำค้นหา (Esc)" hidden><i data-i="x"></i></button>
+  </form>
+  <div class="right">
+    <div id="tabs"></div>
+    <button id="openSettings" class="icon" aria-label="ตั้งค่า" title="ตั้งค่า"><i data-i="gear"></i></button>
+  </div>
+  <div id="frame" class="frame" hidden></div>
+</header>
+<div id="edge" class="edge" hidden></div>
+<div id="banner" class="banner" role="status" hidden></div>
+<main id="stage" class="stage" aria-label="คลิป"></main>
+<aside id="make" class="make" aria-label="เลือกไฟล์ที่ต้องการ"></aside>
+<section id="downs" class="downs" aria-label="ไฟล์ที่โหลดและแปลง">
+  <div id="downhead" class="downhead"></div>
+  <div id="nav" class="nav"></div>
+  <div id="list" class="list" role="grid" aria-label="ไฟล์" tabindex="0"></div>
+</section>
+
+<dialog id="settings" class="sheet" aria-labelledby="setTitle"></dialog>
+<div id="toasts" popover="manual" class="toasts" aria-live="polite"></div>
+<script src="silk.js"></script>
+<script src="heat.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

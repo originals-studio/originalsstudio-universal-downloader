@@ -1,0 +1,424 @@
+"""The converter, end to end: files as cameras, phones and editors leave them, through real workers."""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+MEDIA = Path(os.environ.get("OL_MEDIA", "/tmp/ol-media"))
+C = MEDIA / "conv"
+sys.path.insert(0, str(ROOT / "app"))
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("OL_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PYTHONPATH", str(ROOT / "app"))
+
+
+def make(tmp, srcs, spec, ok=True, **item):
+    srcs = srcs if isinstance(srcs, list) else [srcs]
+    req = {"do": "make", "srcs": [{"path": str(C / s), **item} for s in srcs], "spec": spec, "folder": str(tmp / "out"), "tmp": str(tmp / "work"), "cfg": {"encoder": "auto"}}
+    p = subprocess.run([sys.executable, "-m", "loader.engine", "--light"], input=json.dumps(req) + "\n", capture_output=True, text=True, timeout=110)
+    m = [json.loads(x) for x in p.stdout.splitlines()]
+    assert m, p.stderr[-2000:]
+    assert m[-1]["ev"] == ("result" if ok else "error"), (m[-1], p.stderr[-2000:])
+    if not ok:
+        return m[-1]
+    assert not (tmp / "work").exists()
+    f = m[-1]["value"]["files"][0]
+    f["log"], f["warnings"] = p.stderr, m[-1]["value"]["warnings"]
+    return f
+
+
+def streams(path):
+    i = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-of", "json", "-show_streams", "-show_format", str(path)]))
+    v = next((s for s in i["streams"] if s["codec_type"] == "video" and not s["disposition"]["attached_pic"]), None)
+    return v, [s for s in i["streams"] if s["codec_type"] == "audio"], i
+
+
+def pixel(path, x, y, t=0):
+    out = subprocess.check_output(["ffmpeg", "-v", "error", *(["-ss", str(t)] if t else []), "-i", str(path), "-frames:v", "1", "-vf", f"format=rgba,crop=1:1:{x}:{y}", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+    return tuple(out[:4])
+
+
+def lufs(path):
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(path), "-map", "0:a:0", "-af", "ebur128", "-f", "null", "-"], capture_output=True, text=True).stderr
+    return float(r.rsplit("I:", 1)[1].split("LUFS")[0])
+
+
+def frames(path):
+    return int(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(path)]).decode().strip().strip(","))
+
+
+def test_look():
+    from loader import local as L
+    d = L.look(C / "cam.mov")
+    assert (d["kind"], d["duration"], d["hasAudio"], d["title"]) == ("video", 6, True, "cam") and d["qualities"][0]["q"] == 1080 and d["qualities"][0]["fps"] == 25
+    d = L.look(C / "phone.mp4")
+    assert (d["qualities"][0]["w"], d["qualities"][0]["h"], d["qualities"][0]["q"]) == (720, 1280, 720)
+    assert L.look(C / "hdr.mov")["qualities"][0]["hdr"] and L.look(C / "alpha.mov")["alpha"]
+    d = L.look(C / "song.mp3")
+    assert (d["kind"], d["track"], d["artist"]) == ("audio", "เพลงทดสอบ", "Tester") and d["thumb"] and not d["audio"]["lossless"]
+    d = L.look(C / "deep.wav")
+    assert (d["audio"]["depth"], d["audio"]["rate"], d["thumb"]) == (24, 96000, "")
+    assert L.look(C / "photo.jpg")["kind"] == "image" and L.look(C / "logo.png")["alpha"]
+    with pytest.raises(L.E.UserError):
+        L.look(C / "broken.mp4")
+
+
+def test_gather_takes_folders_in_order(tmp_path):
+    from loader import local as L
+    got = [p.name for p in L.gather([C / "card", C / "clip.mp4", C / "clip.mp4", C / "missing.mp4"])]
+    assert got == ["A002.mp4", "A10.mp4", "C1.mp4", "clip.mp4"]
+
+
+def test_pictures_of_a_clip(tmp_path):
+    from loader import local as L
+    assert L.thumb(C / "phone.mp4", tmp_path / "t.jpg") and streams(tmp_path / "t.jpg")[0]["height"] == 1280
+    assert L.thumb(C / "song.mp3", tmp_path / "s.jpg") and L.thumb(C / "hdr.mov", tmp_path / "h.jpg") and not L.thumb(C / "deep.wav", tmp_path / "n.jpg")
+    s = L.sheet(C / "phone.mp4", tmp_path / "sheet.jpg", 4, 720 / 1280)
+    v = streams(tmp_path / "sheet.jpg")[0]
+    assert s["count"] == 12 and v["width"] == s["cols"] * s["w"] and v["height"] == s["rows"] * s["h"] and s["h"] > s["w"]
+    w = L.wave(C / "clip.mp4", 6)
+    assert len(w) > 400 and max(w) == 100
+
+
+def test_nothing_is_made_anew_when_it_fits(tmp_path):
+    f = make(tmp_path, "cam.mov", {"format": "mp4"})
+    v, a, i = streams(f["path"])
+    assert "-c:v copy" in f["log"] and v["codec_name"] == "h264" and len(a) == 1 and a[0]["codec_name"] == "aac" and i["format"]["tags"]["title"] == "Take 1" and Path(f["path"]).name == "cam.mp4"
+    f = make(tmp_path, "clip.mp4", {"format": "mkv"})
+    assert "-c:v copy" in f["log"] and streams(f["path"])[1][0]["codec_name"] == "aac"
+    f = make(tmp_path, "cam.mov", {"format": "wav"})
+    assert "-c:a copy" in f["log"] and streams(f["path"])[1][0]["codec_name"] == "pcm_s16le"
+    f = make(tmp_path, "clip.mp4", {"format": "orig"})
+    assert f["path"].endswith("clip.m4a") and "-c:a copy" in f["log"]
+
+
+def test_for_editing(tmp_path):
+    f = make(tmp_path, "cam.mov", {"format": "prores"})
+    v, a, i = streams(f["path"])
+    assert (v["codec_name"], v["profile"], len(a), a[0]["codec_name"], frames(f["path"])) == ("prores", "HQ", 2, "pcm_s16le", 150)
+    assert "10:00:00:00" in json.dumps(i)
+    f = make(tmp_path, "cam.mov", {"format": "proxy"})
+    v, a, i = streams(f["path"])
+    assert Path(f["path"]).name == "cam_Proxy.mov" and (v["profile"], v["height"], len(a)) == ("Proxy", 720, 2) and "10:00:00:00" in json.dumps(i)
+    f = make(tmp_path, "cam.mov", {"format": "prores"}, section=[2, 4])
+    v, a, i = streams(f["path"])
+    assert "10:00:02:00" in json.dumps(i) and frames(f["path"]) == 50 and "[00.00.02-00.00.04]" in f["path"]
+
+
+def test_see_through_stays_see_through(tmp_path):
+    f = make(tmp_path, "alpha.mov", {"format": "prores"})
+    assert streams(f["path"])[0]["pix_fmt"].startswith("yuva444p") and Path(f["path"]).name == "alpha ProRes.mov" or Path(f["path"]).name == "alpha.mov"
+    assert pixel(f["path"], 10, 10)[3] < 5 and pixel(f["path"], 150, 120)[3] > 250
+    f = make(tmp_path, "alpha.mov", {"format": "webm"})
+    assert streams(f["path"])[0]["tags"].get("alpha_mode", streams(f["path"])[0]["tags"].get("ALPHA_MODE")) == "1"
+    f = make(tmp_path, "logo.png", {"format": "webp"})
+    assert pixel(f["path"], 10, 10)[3] == 0
+    f = make(tmp_path, "logo.png", {"format": "jpg"})
+    assert min(pixel(f["path"], 10, 10)[:3]) > 245 and pixel(f["path"], 150, 120)[1] > 200
+
+
+def test_upright_phone_clip(tmp_path):
+    f = make(tmp_path, "phone.mp4", {"format": "mp4", "quality": 480})
+    v = streams(f["path"])[0]
+    assert (v["width"], v["height"]) == (480, 854) and not v.get("side_data_list") and v["r_frame_rate"] == "30000/1001"
+    f = make(tmp_path, "phone.mp4", {"format": "prores"})
+    v = streams(f["path"])[0]
+    assert (v["width"], v["height"]) == (720, 1280)
+
+
+def test_hdr(tmp_path):
+    v = streams(make(tmp_path, "hdr.mov", {"format": "mp4"})["path"])[0]
+    assert (v["codec_name"], v["color_transfer"], v["pix_fmt"]) == ("h264", "bt709", "yuv420p")
+    v = streams(make(tmp_path, "hdr.mov", {"format": "hevc", "quality": 480})["path"])[0]
+    assert (v["codec_name"], v["color_transfer"], v["pix_fmt"], v["codec_tag_string"]) == ("hevc", "smpte2084", "yuv420p10le", "hvc1")
+
+
+@pytest.mark.parametrize("fit,at,left,top", [("crop", [0, 0.5], None, None), ("blur", None, None, None), ("bars", None, None, 0)])
+def test_shapes(tmp_path, fit, at, left, top):
+    f = make(tmp_path, "clip.mp4", {"format": "mp4", "shape": "9:16", "fit": fit, "quality": 720}, **({"at": at} if at else {}))
+    v = streams(f["path"])[0]
+    assert (v["width"], v["height"]) == (720, 1280) and "9x16" in f["path"]
+    p = pixel(f["path"], 360, 20, 1)
+    assert (max(p[:3]) < 24) == (fit == "bars")
+
+
+def test_drag_moves_the_crop(tmp_path):
+    a = make(tmp_path, "photo.jpg", {"format": "png", "shape": "1:1"}, at=[0, 0.5])["path"]
+    b = make(tmp_path, "photo.jpg", {"format": "png", "shape": "1:1"}, at=[1, 0.5])["path"]
+    near = lambda p, q: all(abs(x - y) < 12 for x, y in zip(p[:3], q[:3]))
+    assert near(pixel(a, 30, 800), pixel(C / "photo.jpg", 30, 800)) and near(pixel(b, 1570, 800), pixel(C / "photo.jpg", 2370, 800))
+
+
+def test_a_given_size_is_kept(tmp_path):
+    f = make(tmp_path, "clip.mp4", {"format": "mp4", "size": "mb", "mb": 1})
+    v, a, i = streams(f["path"])
+    assert 0.5e6 < f["size"] <= 1e6 and a and abs(float(i["format"]["duration"]) - 6) < 0.2
+    f = make(tmp_path, "clip.mp4", {"format": "mp4", "size": "mb", "mb": 500})
+    assert "-c:v copy" in f["log"]  # it fits already
+    e = make(tmp_path, "clip.mp4", {"format": "mp4", "size": "mb", "mb": 0.05}, ok=False)
+    assert e["code"] == "toosmall"
+    f = make(tmp_path, "clip.mp4", {"format": "hevc", "size": "mb", "mb": 1})
+    assert f["size"] <= 1e6 and streams(f["path"])[0]["codec_name"] == "hevc"
+
+
+def test_smaller(tmp_path):
+    f = make(tmp_path, "clip.mp4", {"format": "mp4", "size": "small"})
+    assert "-crf 23" in f["log"] and streams(f["path"])[0]["height"] == 1080
+
+
+def test_exact_cut_and_rate(tmp_path):
+    f = make(tmp_path, "clip.mp4", {"format": "mp4"}, section=[1.4, 3.4])
+    assert frames(f["path"]) == 50
+    f = make(tmp_path, "phone.mp4", {"format": "mp4", "fps": 24})
+    assert streams(f["path"])[0]["r_frame_rate"] == "24000/1001"
+
+
+def test_sound(tmp_path):
+    v, a, i = streams(make(tmp_path, "song.mp3", {"format": "wav"})["path"])
+    assert (a[0]["codec_name"], a[0]["sample_rate"]) == ("pcm_s24le", "44100") and i["format"]["tags"]["title"] == "เพลงทดสอบ"
+    f = make(tmp_path, "song.mp3", {"format": "m4a"})
+    i = streams(f["path"])[2]
+    assert any(s["disposition"]["attached_pic"] for s in i["streams"]) and i["format"]["tags"]["artist"] == "Tester"
+    f = make(tmp_path, "deep.wav", {"format": "flac"})
+    a = streams(f["path"])[1][0]
+    assert (a["sample_rate"], a["bits_per_raw_sample"]) == ("96000", "24")
+    f = make(tmp_path, "deep.wav", {"format": "mp3"}, tags={"title": "ใหม่"})
+    assert streams(f["path"])[2]["format"]["tags"]["title"] == "ใหม่"
+    assert make(tmp_path, "quiet.mp4", {"format": "mp3"}, ok=False)["code"] == "noaudio"
+
+
+def test_loudness(tmp_path):
+    f = make(tmp_path, "clip.mp4", {"format": "mp4", "loud": -14})
+    assert abs(lufs(f["path"]) + 14) < 1 and "-c:v copy" in f["log"]
+    f = make(tmp_path, "song.mp3", {"format": "wav", "loud": -16})
+    assert abs(lufs(f["path"]) + 16) < 1 and streams(f["path"])[1][0]["sample_rate"] == "44100"
+    f = make(tmp_path, "clip.mp4", {"format": "mp4", "mute": True})
+    assert not streams(f["path"])[1]
+
+
+def test_stills(tmp_path):
+    v = streams(make(tmp_path, "clip.mp4", {"format": "gif", "fps": 12}, section=[1, 3])["path"])[0]
+    assert v["codec_name"] == "gif" and v["height"] == 480 and int(v["nb_frames"]) == 24
+    f = make(tmp_path, "clip.mp4", {"format": "jpg"}, section=[2, 6])
+    assert streams(f["path"])[0]["width"] == 1920 and f["path"].endswith("clip.jpg")
+    f = make(tmp_path, "photo.jpg", {"format": "webp", "quality": 720})
+    assert streams(f["path"])[0]["height"] == 720
+
+
+def test_join(tmp_path):
+    f = make(tmp_path, ["clip.mp4", "clip.mp4"], {"format": "mp4"})
+    assert "-f concat" in f["log"] and "libx264" not in f["log"] and frames(f["path"]) == 300 and Path(f["path"]).name == "clip รวม.mp4"
+    f = make(tmp_path, ["clip.mp4", "phone.mp4", "quiet.mp4"], {"format": "mp4", "quality": 720})
+    v, a, i = streams(f["path"])
+    assert (v["width"], v["height"]) == (1280, 720) and abs(float(v["duration"]) - 13) < 0.2 and abs(float(a[0]["duration"]) - 13) < 0.2
+    f = make(tmp_path, ["song.mp3", "deep.wav"], {"format": "mp3"})
+    assert abs(f["duration"] - 13) < 0.2
+
+
+def test_lut(tmp_path):
+    cube = tmp_path / "it's a [look], ok.cube"
+    cube.write_text("LUT_3D_SIZE 2\n" + "\n".join(f"{1 - r} {1 - g} {1 - b}" for b in (0, 1) for g in (0, 1) for r in (0, 1)) + "\n")
+    f = make(tmp_path, "photo.jpg", {"format": "png", "lut": str(cube)})
+    a, b = pixel(C / "photo.jpg", 1200, 200), pixel(f["path"], 1200, 200)
+    assert all(abs(255 - x - y) < 12 for x, y in zip(a[:3], b[:3]))
+
+
+def test_timecode():
+    from loader.local import later
+    assert later("10:00:00:00", 2.5, "25/1") == "10:00:02:12" and later("00:00:59;28", 0.1, "30000/1001") == "00:01:00;03" and later("bad", 1, "25/1") is None
+    assert later("00:09:59;29", 0.034, "30000/1001") == "00:10:00;00"
+
+
+def test_never_overwrites(tmp_path):
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out/cam.mov").write_text("mine")
+    f = make(tmp_path, "cam.mov", {"format": "prores"})
+    assert Path(f["path"]).name == "cam ProRes.mov" and (tmp_path / "out/cam.mov").read_text() == "mine"
+    f = make(tmp_path, "cam.mov", {"format": "prores"})
+    assert Path(f["path"]).name == "cam ProRes (2).mov"
+
+
+def test_errors(tmp_path):
+    assert make(tmp_path, "nowhere.mp4", {"format": "mp4"}, ok=False)["code"] == "gone"
+    assert make(tmp_path, "broken.mp4", {"format": "mp4"}, ok=False)["code"] == "unread"
+    assert make(tmp_path, "song.mp3", {"format": "mp4"}, ok=False)["code"] == "novideo"
+
+
+def test_app_reads_converts_and_serves(tmp_path, monkeypatch):
+    """The window's side of it: read, look, convert, list."""
+    import urllib.error
+    import urllib.request
+    port = 18000 + os.getpid() % 2000
+    p = subprocess.Popen([sys.executable, "-m", "loader"], env={**os.environ, "OL_HEADLESS": "1", "OL_PORT": str(port), "no_proxy": "127.0.0.1"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=ROOT / "app")
+    try:
+        inst = tmp_path / "home"
+        for _ in range(100):
+            if hits := list(inst.rglob("instance.json")):
+                break
+            time.sleep(0.1)
+        time.sleep(0.3)
+        i = json.loads(hits[0].read_text("utf-8"))
+        base = f"http://127.0.0.1:{i['port']}"
+        call = lambda ep, **k: json.load(urllib.request.urlopen(urllib.request.Request(f"{base}/api/{ep}", json.dumps(k).encode(), {"X-Token": i["token"]}), timeout=60))
+        work = tmp_path / "in"
+        work.mkdir()
+        for n in ("clip.mp4", "song.mp3", "broken.mp4"):
+            (work / n).write_bytes((C / n).read_bytes())
+        got = call("local", paths=[str(work)])["files"]
+        by = {f["name"]: f for f in got}
+        assert by["broken.mp4"]["error"]["code"] == "unread" and by["clip.mp4"]["kind"] == "video"
+        clip = by["clip.mp4"]
+        sheet = call("frames", id=clip["id"])["sheet"]
+        assert sheet["count"] == 18
+        get = lambda what, key=i["token"], **h: urllib.request.urlopen(urllib.request.Request(f"{base}/media/{clip['id']}/{what}?k={key}", headers=h), timeout=30)
+        assert get("thumb.jpg").headers["Content-Type"] == "image/jpeg" and get("sheet.jpg").status == 200
+        r = get("file", Range="bytes=100-199")
+        assert r.status == 206 and len(r.read()) == 100
+        for bad in (("file", "wrong"), ("other", i["token"])):
+            with pytest.raises(urllib.error.HTTPError):
+                get(*bad)
+        assert call("wave", url=by["song.mp3"]["url"])["peaks"]
+        ids = call("convert", items=[{"id": clip["id"]}, {"id": by["song.mp3"]["id"]}], spec={"format": "wav"})["added"]
+        for _ in range(150):
+            jobs = [j for j in call("state")["jobs"] if j["id"] in ids]
+            if all(j["status"] in ("done", "error") for j in jobs):
+                break
+            time.sleep(0.2)
+        assert [j["status"] for j in jobs] == ["done", "done"], jobs
+        assert sorted(x.name for x in work.iterdir()) == ["broken.mp4", "clip.mp4", "clip.wav", "song.mp3", "song.wav"]
+        assert [f["name"] for f in call("local", job=ids[0])["files"]] == ["clip.mp4"] and [f["name"] for f in call("local", job=ids[0], made=True)["files"]] == ["clip.wav"]
+    finally:
+        p.terminate()
+        p.wait(10)
+
+
+def test_strip_of_frames(tmp_path):
+    """The pictures under a clip: near enough at once, exact when asked, from a file whose only whole picture is its first."""
+    from loader import local
+    src = tmp_path / "one-key.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=320x180:r=25:d=6[a];color=white:s=320x180:r=25:d=6[b];[a][b]overlay=x='-320+t*50'", "-c:v", "libx264", "-g", "999", "-pix_fmt", "yuv420p", str(src)], check=True)
+    for exact in (False, True):
+        s = local.sheet(src, tmp_path / f"{exact}.jpg", 6.0, 320 / 180, exact)
+        assert (s["count"], s["cols"], s["rows"]) == (18, 10, 2) and (tmp_path / f"{exact}.jpg").exists()
+    x, y = 6 * s["w"], s["h"] + s["h"] // 2  # the 17th, at about 5.5 s: white well past the middle
+    if pixel(tmp_path / "True.jpg", x + s["w"] // 2, y)[0] < 200:
+        raise AssertionError("the exact sheet does not show the moment")
+
+
+def test_long_clip_keeps_what_it_says_about_itself(tmp_path):
+    """Three minutes and more take another road for the sound: date, place and names must come along on it too."""
+    src = tmp_path / "long.mov"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=128x72:r=5", "-f", "lavfi", "-i", "sine=r=48000", "-t", "184", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le",
+                    "-metadata", "creation_time=2025-03-04T05:06:07Z", "-metadata", "title=Old", "-metadata", "artist=Someone", str(src)], check=True)
+    f = make(tmp_path, str(src), {"format": "mp4"}, tags={"title": "New = name"})
+    v, a, i = streams(f["path"])
+    t = i["format"]["tags"]
+    assert v["codec_name"] == "h264" and a[0]["codec_name"] == "aac" and abs(float(i["format"]["duration"]) - 184) < 0.2
+    assert t["title"] == "New = name" and t["artist"] == "Someone" and t["creation_time"].startswith("2025-03-04")
+
+
+def test_window_button_follows_the_window(monkeypatch):
+    from loader import frame, server
+    app, sent, big = server.App(), [], [False]
+    monkeypatch.setattr(app.bus, "send", lambda k, v: sent.append((k, v)))
+    monkeypatch.setattr(frame, "state", lambda w: {"big": big[0]})
+    app.framed(), app.framed()
+    big[0] = True
+    app.framed()
+    assert [x for x in sent if x[0] == "frame"] == [("frame", {"big": False}), ("frame", {"big": True})]
+
+
+def test_page_always_hears_about_dropped_files(monkeypatch):
+    from loader import server
+    app, sent = server.App(), []
+    monkeypatch.setattr(app.bus, "send", lambda k, v: sent.append((k, v)))
+    monkeypatch.setattr(app, "local", lambda paths: 1 / 0)
+    app.dropped(["x"])
+    assert ("files", []) in sent
+
+
+def test_engine_is_not_replaced_under_another_download(monkeypatch):
+    from loader import server
+    app, ran = server.App(), []
+    monkeypatch.setattr(app.jobs.updater, "run", lambda: ran.append(1) or True)
+    job = lambda n, **k: {"id": n, "url": "u", "title": n, "folder": "", "files": [], "status": "running", "stage": "", "pct": 0, "tries": 0, "spec": {"format": "mp4"}, **k}
+    a, b = job("a"), job("b")
+    app.jobs.jobs[:] = [a, b]
+    bad = {"code": "blocked", "msg": "x", "detail": ""}
+    app.jobs._finish(a, None, bad)
+    assert not ran and a["status"] == "queued"
+    b.update(srcs=[1])  # a local conversion does not use it
+    a.update(status="running", tries=0)
+    app.jobs._finish(a, None, bad)
+    assert ran and a["status"] == "queued"
+
+
+def test_daily_check_outlives_a_failure(monkeypatch):
+    from loader import server, updater
+    up, naps = server.App().updater, []
+
+    def nap(s):
+        naps.append(s)
+        if len(naps) == 3:
+            raise SystemExit
+    monkeypatch.setattr(updater.time, "sleep", nap)
+    monkeypatch.setattr(up, "ensure_ffmpeg", lambda: 1 / 0)
+    with pytest.raises(SystemExit):
+        up.daily(lambda: True)
+    assert len(naps) == 3
+
+
+def test_title_bar_colour():
+    from loader import frame
+    v = frame.win_values("#0f2c4a", True)
+    assert v[35] == v[34] == 0x4A2C0F and v[20] == 1 and v[36] == 0xFFFFFF  # blue first
+    assert frame.win_values("#f1f1f3", False)[20] == 0
+    for bad in ("red", "#12345", "#12345g", "#1234567"):
+        with pytest.raises(ValueError):
+            frame.rgb(bad)
+    assert frame.is_dark("dark") and not frame.is_dark("light") and frame.is_dark("system") in (True, False)
+
+
+def test_window_frame(tmp_path):
+    from loader import frame
+    seen = []
+
+    class Exe:
+        FrameTake = staticmethod(lambda h: seen.append(("take", h)) or 1)
+        FrameBig = staticmethod(lambda h: 1)
+        FrameDo = staticmethod(lambda h, n: seen.append((h, n)) or 1)
+
+    class Chrome:
+        def __init__(self, form):
+            self.form = form
+
+        def on_webview_ready(self, sender, args):
+            seen.append(sender.CoreWebView2.Settings.IsNonClientRegionSupportEnabled)
+
+    class Any:
+        def __init__(self, **k):
+            self.__dict__.update(k)
+    w = Any()
+    assert frame.state(w) is None and frame.do(w, "min") is False  # the system's own bar
+    old, frame._own = frame._own, lambda: Exe
+    try:
+        frame.take_over(w, Chrome)
+    finally:
+        frame._own = old
+    c = Chrome(Any(Handle=Any(ToInt64=lambda: 7)))
+    c.on_webview_ready(Any(CoreWebView2=Any(Settings=Any())), Any(IsSuccess=True))
+    assert seen == [("take", 7), True] and frame.state(w) == {"big": True}  # asked for before the page is
+    assert frame.do(w, "close") and seen[-1] == (7, 7)
+    c_numbers = (Path(__file__).parent.parent / "build/windows/frame.c")
+    if c_numbers.exists():
+        names = re.search(r"enum { MOVE = 1, (.*?) }", c_numbers.read_text()).group(1).split(", ")
+        assert len(names) + 1 == len(frame.DOES) == max(frame.DOES.values())

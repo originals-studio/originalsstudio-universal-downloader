@@ -1,0 +1,7 @@
+__pycache__/
+.pytest_cache/
+.DS_Store
+tests/cfg/
+tests/media/
+Universal Downloader*.zip
+Universal Downloader*.exe
