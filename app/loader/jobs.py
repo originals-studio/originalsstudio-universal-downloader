@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import local
+from . import local, separate
 from .engine import clean_name
 from .formats import FORMATS
 from .osutil import POPEN, KeepAwake, hide, kill_tree, notify
@@ -355,6 +355,8 @@ class Manager:
             self.wake.set()
 
     def _finish(self, j, result, err):
+        if j["spec"].get("stem"):
+            self.bus.send("separator", separate.about())  # it is here now, and how fast it is
         if result:
             j.update(status="done", stage="", pct=100, files=result["files"], warnings=result["warnings"], error=None,
                      finished=time.time(), speed=0, eta=0)

@@ -424,3 +424,74 @@ def test_window_frame(tmp_path):
     if c_numbers.exists():
         names = re.search(r"enum { MOVE = 1, (.*?) }", c_numbers.read_text()).group(1).split(", ")
         assert len(names) + 1 == len(frame.DOES) == max(frame.DOES.values())
+
+
+def numbers(path, start=0.0, seconds=None):
+    import numpy as np
+    cut = ["-ss", str(start), *(["-t", str(seconds)] if seconds else [])]
+    return np.frombuffer(subprocess.check_output(["ffmpeg", "-v", "error", *cut, "-i", str(path), "-ac", "2", "-f", "f32le", "-"]), "<f4").reshape(-1, 2)
+
+
+def song(tmp, rate, seconds, loud=0.3, tags=()):
+    f = tmp / f"song{rate}.wav"
+    subprocess.check_call(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"aevalsrc={loud}*sin(2*PI*(200+40*t)*t)+{loud}*sin(2*PI*3000*t)*sin(PI*t)|{loud}*sin(2*PI*330*t):s={rate}:d={seconds}", *tags, "-c:a", "pcm_f32le", str(f)])
+    return f
+
+
+@pytest.mark.parametrize("rate,seconds", [(48000, 40.3), (44100, 25), (96000, 13.7), (22050, 5)])
+def test_stems_fit_the_song(tmp_path, monkeypatch, rate, seconds):
+    """Each part to the sample: as long as the song, in its place, no seam between the pieces, together the song again."""
+    import numpy as np
+    monkeypatch.setenv("OL_NET", "0.25")
+    src = song(tmp_path, rate, seconds)
+    a = make(tmp_path, src, {"format": "wav", "stem": "both", "depth": 32})
+    files = sorted((tmp_path / "out").iterdir())
+    assert [f.name for f in files] == [f"song{rate} (Instrumental).wav", f"song{rate} (Vocals).wav"], a
+    x, music, voice = numbers(src), numbers(files[0]), numbers(files[1])
+    assert x.shape == music.shape == voice.shape
+    assert streams(files[0])[1][0]["sample_rate"] == str(rate)
+    assert np.abs(music + voice - x).max() < 1e-5
+    assert np.abs(voice - x / 4)[50:-50].max() < 0.004
+
+
+def test_stem_of_a_part_with_tags(tmp_path, monkeypatch):
+    import numpy as np
+    monkeypatch.setenv("OL_NET", "0.5")
+    src = song(tmp_path, 44100, 30, tags=("-metadata", "title=Rain", "-metadata", "artist=Fon"))
+    flac = tmp_path / "rain.flac"
+    subprocess.check_call(["ffmpeg", "-v", "error", "-i", str(src), "-c:a", "flac", "-sample_fmt", "s32", str(flac)])
+    r = make(tmp_path, flac, {"format": "flac", "stem": "music"}, section=[10, 24])
+    assert Path(r["path"]).name == "rain (Instrumental) [00.00.10-00.00.24].flac"
+    tags = {k.lower(): v for k, v in streams(r["path"])[2]["format"]["tags"].items()}
+    assert tags["title"] == "Rain (Instrumental)" and tags["artist"] == "Fon"
+    x, y = numbers(flac, 10, 14), numbers(r["path"])
+    assert x.shape == y.shape and np.abs(y - x / 2)[50:-50].max() < 0.004
+
+
+def test_stem_too_loud_is_turned_down_not_cut(tmp_path, monkeypatch):
+    import numpy as np
+    monkeypatch.setenv("OL_NET", "0")
+    src = song(tmp_path, 44100, 15, loud=0.9)
+    x = numbers(src)
+    assert np.abs(x).max() > 1.2
+    y = numbers(make(tmp_path, src, {"format": "wav", "stem": "music"})["path"])
+    by = np.abs(x).max() / 0.999
+    assert np.abs(y).max() <= 1 and np.abs(y * by - x).max() < 1e-4
+
+
+def test_stem_for_every_sound_format(tmp_path, monkeypatch):
+    monkeypatch.setenv("OL_NET", "0.5")
+    src = song(tmp_path, 48000, 6)
+    for f, codec in {"mp3": "mp3", "m4a": "aac", "opus": "opus", "ogg": "vorbis", "alac": "alac", "aiff": "pcm_s24be", "orig": "pcm_f32le"}.items():
+        r = make(tmp_path, src, {"format": f, "stem": "voice"})
+        assert streams(r["path"])[1][0]["codec_name"] == codec and abs(r["duration"] - 6) < 0.1 and "(Vocals)" in r["path"]
+
+
+def test_separator_answers_without_its_engine():
+    from loader import separate as P
+    assert P.about()["ready"] is False and P.about()["size"] > 1e8
+    assert len(json.loads((P.NET / "trial.json").read_text())) == 1150
+    x = P.trial()
+    import numpy as np
+    z, _ = P.spectrum(x)
+    assert np.abs(P.sound(z) - x)[:, 100:-100].max() < 1e-4

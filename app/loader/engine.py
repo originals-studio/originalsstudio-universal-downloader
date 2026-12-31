@@ -1378,6 +1378,10 @@ def download(ytdlp, req):
                     raise UserError("noaudio", "ลิงก์นี้ไม่มีเสียง")
                 ext = "wav" if a["codec_name"].startswith("pcm") else ORIG_EXT.get(a["codec_name"], "mka")
                 out = tmp / f"out.{ext}"
+            apart = spec.get("stem") if fmt["kind"] == "audio" and spec.get("stem") in ("music", "voice", "both") else None
+            if apart and spec["format"] == "orig":  # made anew, so kept whole
+                ext, out = "wav", tmp / "out.wav"
+            first = stem if not section else stem[:-len(f" [{mmss(section[0])}-{mmss(section[1])}]")]
             want, know, change = spec.get("song") or {}, {}, None
             if fmt["kind"] == "audio" and want.get("on", M.is_beat(info.get("title"))):
                 know = want.get("know") or {}
@@ -1399,8 +1403,19 @@ def download(ytdlp, req):
                     extra = [f"{bpm:g} BPM" if bpm and same.get("bpm") != bpm else "", k if k and same.get("key") != k else ""]
                     base = stem[:len(stem) - len(cut)] if cut else stem
                     stem = " ".join(x for x in [base, *extra] if x) + cut
+            takes = [(None, srcs, section)]
+            if apart:
+                from . import separate as S
+                made = S.separate(srcs[-1], stream(ffprobe(srcs[-1]), "audio"), dur, apart, tmp, lambda p, left: emit(ev="progress", pct=round(p, 1), eta=round(left), rate="", speed=0),
+                                  lambda s: emit(ev="stage", stage=s), section)
+                takes = [(S.NAMES[k], [str(p)], None) for k, p in made.items()]
             emit(ev="stage", stage="convert")
             cover = cover.result() if cover else None
+        whole, title = stem, meta["title"]
+        for word, srcs, section in takes if not done else ():
+            if word:
+                stem, meta, out = f"{first} ({word}){whole[len(first):]}", {**meta, "title": f"{title} ({word})"}, tmp / word / f"out.{ext}"
+                out.parent.mkdir(exist_ok=True)
             if split and fmt["kind"] == "audio":  # sound uses one core per file, so make several at once
                 part = [0] * len(chapters)
 
@@ -1408,7 +1423,7 @@ def download(ytdlp, req):
                     def on(p, s=""):
                         part[i] = p
                         on_pct(sum(part) / len(part), s)
-                    p = tmp / f"part-{i}" / out.name
+                    p = out.parent / f"part-{i}" / out.name
                     p.parent.mkdir(exist_ok=True)
                     convert(srcs, spec, p, section=[c["start"], c["end"]], cover=cover, on_pct=on,
                             meta={**meta, "title": c["title"], "album": info.get("title"), "track": f"{i + 1}/{len(chapters)}"})
@@ -1433,11 +1448,15 @@ def download(ytdlp, req):
                         song_tags(out, know.get("bpm"), know.get("key"))
                     except Exception as e:
                         sys.stderr.write(f"song tags: {e!r}\n")
+            if word and not split:
+                finish(out, ext=ext)
+                files[-1].update({k: v for k, v in know.items() if v})
         emit(ev="stage", stage="finish")
-        if not split:
+        if not split and not files:
             finish(out, ext=ext)
             if not done:
                 files[0].update({k: v for k, v in know.items() if v})
+        stem = whole
         if langs and not write_subs(langs):
             warnings.append("ไม่มีซับภาษาที่เลือก")
         if spec.get("cover"):

@@ -429,31 +429,34 @@ def make(req):
         shutil.copyfile(spec["lut"], tmp / "look.cube")
     gpu = {"gpu": True, "auto": "auto"}.get(cfg.get("encoder"), False)
     E.emit(ev="stage", stage="convert")
-    on, stem = E.pace(), srcs[0].stem
+    on, stem, tail, outs = E.pace(), srcs[0].stem, "", []
     if len(srcs) > 1:
         out, ext = join(req["srcs"], infos, spec, fmt, tmp, gpu, on, warnings), fmt["ext"]
         stem += " รวม"
     elif fmt["kind"] == "still":
         out, ext = still(srcs[0], infos[0], req["srcs"][0], spec, fmt, tmp, on), fmt["ext"]
     else:
-        out, ext, extra = single(srcs[0], infos[0], req["srcs"][0], spec, fmt, tmp, gpu, on, warnings)
-        stem += extra
+        outs, ext, extra = single(srcs[0], infos[0], req["srcs"][0], spec, fmt, tmp, gpu, on, warnings)
+        out, tail = outs[0][0], extra
     if spec.get("shape") and fmt["kind"] != "audio":
-        stem += " " + spec["shape"].replace(":", "x")
+        tail += " " + spec["shape"].replace(":", "x")
     if spec["format"] == "proxy":
-        stem += "_Proxy"  # the name editing programs look for
+        tail += "_Proxy"  # the name editing programs look for
     sec = clip(req["srcs"][0].get("section"), float(infos[0]["format"].get("duration") or 0)) if len(srcs) == 1 else None
     if sec and spec["format"] not in ("jpg", "png", "webp"):
         mark = lambda t: f"{int(t) // 3600:02d}.{int(t) // 60 % 60:02d}.{int(t) % 60:02d}"
-        stem += f" [{mark(sec[0])}-{mark(sec[1])}]"
-    if (folder / f"{stem}.{ext}").exists() and spec["format"] in NAME and NAME[spec["format"]].lower() != ext:
-        stem += " " + NAME[spec["format"]]  # beside "clip.mov", "clip ProRes.mov" says more than "clip (2).mov"
+        tail += f" [{mark(sec[0])}-{mark(sec[1])}]"
+    if (folder / f"{stem}{tail}.{ext}").exists() and spec["format"] in NAME and NAME[spec["format"]].lower() != ext:
+        tail += " " + NAME[spec["format"]]  # beside "clip.mov", "clip ProRes.mov" says more than "clip (2).mov"
     E.emit(ev="stage", stage="finish")
-    p = E.place(out, folder, E.clean_name(stem), ext)
-    d = E.describe(p)
-    if fmt["kind"] == "still" and spec["format"] != "gif":
-        d["spec"], d["duration"] = [d["spec"][1]] if len(d["spec"]) > 1 else [], 0
-    return [{"path": str(p), **d, **{k: v for k, v in (spec.get("_know") or {}).items() if v}}], warnings
+    files = []
+    for out, word in outs or [(out, None)]:
+        p = E.place(out, folder, E.clean_name(stem + (f" ({word})" if word else "") + tail), ext)
+        d = E.describe(p)
+        if fmt["kind"] == "still" and spec["format"] != "gif":
+            d["spec"], d["duration"] = [d["spec"][1]] if len(d["spec"]) > 1 else [], 0
+        files.append({"path": str(p), **d, **{k: v for k, v in (spec.get("_know") or {}).items() if v}})
+    return files, warnings
 
 
 def single(src, info, item, spec, fmt, tmp, gpu, on, warnings):
@@ -468,7 +471,7 @@ def single(src, info, item, spec, fmt, tmp, gpu, on, warnings):
         a = None
     ext = fmt["ext"]
     if not ext:
-        ext = "wav" if a["codec_name"].startswith("pcm") else E.ORIG_EXT.get(a["codec_name"], "mka")
+        ext = "wav" if spec.get("stem") or a["codec_name"].startswith("pcm") else E.ORIG_EXT.get(a["codec_name"], "mka")
 
     # the music helper: tempo and key, another key or speed
     want = item.get("song") or {}
@@ -487,30 +490,46 @@ def single(src, info, item, spec, fmt, tmp, gpu, on, warnings):
     pre = ["-ss", f"{sec[0]:.3f}", "-t", f"{sec[1] - sec[0]:.3f}"] if sec else []
     total = (sec[1] - sec[0] if sec else dur) / speed + pad
     goal = spec.get("loud")
-    if goal and a:
-        turn = loudness(src, pre, int(goal), change)
-        if turn:
-            change += [*turn, f"aresample={a.get('sample_rate') or 48000}"]
-        else:
+
+    def even_out(file, pre, a):
+        """The one turn that brings this sound to the loudness asked for."""
+        turn = loudness(file, pre, int(goal), change) if goal and a else []
+        if goal and a and not turn:
             warnings.append("ไฟล์นี้เงียบ จึงไม่ได้ปรับความดัง")
+        return [*turn, f"aresample={a.get('sample_rate') or 48000}"] if turn else []
 
     out, mb = tmp / f"out.{ext}", float(spec.get("mb") or 0) if spec.get("size") == "mb" else 0
     if fmt["kind"] == "audio":
-        aspec = {**spec, "depth": spec.get("depth") or natural_depth(a, spec, change)}
-        if mb and spec["format"] in ("mp3", "m4a", "opus"):
-            aspec["abit"] = max(32, min(320, int(mb * 8000 * 0.97 / max(1, total)) // 8 * 8))
-        args = ["-map", f"0:{a['index']}"]
-        pic = cover(info)
-        if pic and ext in ("mp3", "m4a", "flac"):
-            args += ["-map", f"0:{pic['index']}", "-c:v", "copy", "-disposition:v:0", "attached_pic"]
-        args += sound(F.amode(spec), a, aspec, ext, sec, change)
-        run(src, pre, args, meta(spec, item), ext, total, None, a, out, on)
-        if spec.get("_know"):
-            try:
-                E.song_tags(out, *(spec["_know"][k] for k in ("bpm", "key")))
-            except Exception as e:
-                sys.stderr.write(f"song tags: {e!r}\n")
-        return out, ext, extra
+        takes, outs = [(None, src, pre, a)], []
+        if spec.get("stem") in ("music", "voice", "both"):
+            from . import separate as S
+            made = S.separate(src, a, dur, spec["stem"], tmp, lambda p, left: E.emit(ev="progress", pct=round(p, 1), eta=round(left), rate=""), lambda s: E.emit(ev="stage", stage=s), sec)
+            takes, sec = [(S.NAMES[k], p, [], E.stream(E.ffprobe(p), "audio")) for k, p in made.items()], None
+            E.emit(ev="stage", stage="convert")
+        for word, file, pre, a in takes:
+            all_ = change + even_out(file, pre, a)
+            aspec = {**spec, "depth": spec.get("depth") or (24 if word else natural_depth(a, spec, all_))}
+            if mb and spec["format"] in ("mp3", "m4a", "opus"):
+                aspec["abit"] = max(32, min(320, int(mb * 8000 * 0.97 / max(1, total)) // 8 * 8))
+            args, also = ["-map", f"0:{a['index']}"], ["-i", src, "-map_metadata", "1"] if word else []  # what the file says about itself stands in the original
+            pic = cover(info)
+            if pic and ext in ("mp3", "m4a", "flac"):
+                args += ["-map", f"{int(bool(word))}:{pic['index']}", "-c:v", "copy", "-disposition:v:0", "attached_pic"]
+            args += sound(F.amode(spec), a, aspec, ext, sec, all_)
+            out, tags = tmp / (word or "") / f"out.{ext}", meta(spec, item)
+            out.parent.mkdir(exist_ok=True)
+            if word:
+                name = (item.get("tags") or {}).get("title") or (info["format"].get("tags") or {}).get("title") or src.stem
+                tags += ["-metadata", f"title={name} ({word})"]
+            run(file, pre, [*also[:2], *args], [*also[2:], *tags], ext, total, None, a, out, on)
+            if spec.get("_know"):
+                try:
+                    E.song_tags(out, *(spec["_know"][k] for k in ("bpm", "key")))
+                except Exception as e:
+                    sys.stderr.write(f"song tags: {e!r}\n")
+            outs.append((out, word))
+        return outs, ext, extra
+    change += even_out(src, pre, a)
 
     w, h = shown_size(v)
     rate, name = frame_rate(v), v["codec_name"]
@@ -591,18 +610,18 @@ def single(src, info, item, spec, fmt, tmp, gpu, on, warnings):
             if got <= mb:
                 break
             kbps = int(kbps * mb / got * 0.96)
-        return out, ext, extra
+        return [(out, None)], ext, extra
     if copy and a and "-aac_coder" in snd and total >= E.LONG and not change and not sec and spec["format"] in ("mp4", "hevc"):  # long: the sound goes on every core
         E.convert([str(src)], {"format": "mp4", "vcodec": "copy", "acodec": "aac", **({"abit": aspec["abit"]} if aspec["abit"] else {})}, out, duration=dur, on_pct=on, keep=True,
                   meta=dict(x.split("=", 1) for x in tags[1::2]))
-        return out, ext, extra
+        return [(out, None)], ext, extra
     try:
         go(hw)
     except RuntimeError:
         if copy or not hw or mode not in ("h264", "hevc"):
             raise
         go(False)  # some graphics cards accept the test clip but not the real one
-    return out, ext, extra
+    return [(out, None)], ext, extra
 
 
 def F_amode(spec, fmt):

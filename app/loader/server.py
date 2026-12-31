@@ -15,7 +15,7 @@ from pathlib import Path
 from socketserver import TCPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, frame, local, osutil
+from . import __version__, frame, local, osutil, separate
 from .jobs import Bus, Manager, Pool, talk
 from .osutil import kill_tree
 from .paths import LOG, MAC, WEB_DIR, WIN
@@ -59,7 +59,7 @@ class App:
     def api_state(self):
         self.program.opened()
         return {"version": __version__, "platform": "win" if WIN else "mac" if MAC else "linux", "settings": self.settings.value,
-                "jobs": self.jobs.jobs, "engine": self.updater.state, "self": self.program.state, "native": bool(self.window), "frame": frame.state(self.window)}
+                "jobs": self.jobs.jobs, "engine": self.updater.state, "self": self.program.state, "separator": separate.about(), "native": bool(self.window), "frame": frame.state(self.window)}
 
     def api_oops(self, what=""):
         with open(LOG, "a", encoding="utf-8") as f:
@@ -151,7 +151,7 @@ class App:
         todo = [{**{k: x.get(k) for k in ("section", "at", "tags", "song")}, "path": self.files[x["id"]][0], "info": self.files[x["id"]][1]} for x in items]
         for x in todo:  # the list shows the picture long after the file has left the page
             self.media(x["info"]["id"], "thumb.jpg")
-        self.settings.update({"convLast": {k: v for k, v in spec.items() if k not in ("lut", "lutName")}})
+        self.settings.update({"convLast": {k: v for k, v in spec.items() if k not in ("lut", "lutName", "stem")}})
         return {"added": [j["id"] for j in self.jobs.convert(todo, spec, bool(join))]}
 
     def media(self, id, what):
@@ -265,7 +265,7 @@ class App:
         return {"error": out or {"code": "network", "msg": "ใช้เวลานานเกินไป เช็กอินเทอร์เน็ตแล้วลองใหม่"}}
 
     def api_add(self, items, spec):
-        self.settings.update({"last": {k: v for k, v in spec.items() if k not in ("section", "tags", "vid", "aid", "song")}})
+        self.settings.update({"last": {k: v for k, v in spec.items() if k not in ("section", "tags", "vid", "aid", "song", "stem")}})
         return {"added": [j["id"] for j in self.jobs.add(items, spec)]}
 
     def api_job(self, id, do):
