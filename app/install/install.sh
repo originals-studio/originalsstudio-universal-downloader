@@ -47,12 +47,16 @@ step 18 "เตรียมโปรแกรม"
 
 step 35 "ติดตั้ง Engine"
 "$DEST/bin/uv" pip install --python "$DEST/venv/bin/python" -r "$SRC/requirements.txt"
-rm -rf "$DEST/app" "$DEST/app.old" "$DEST/update"; cp -R "$SRC" "$DEST/app"
+rm -rf "$DEST/app.before"; [ -d "$DEST/app" ] && mv "$DEST/app" "$DEST/app.before"; rm -rf "$DEST/app.old" "$DEST/update"; cp -R "$SRC" "$DEST/app"
 
 step 55 "โหลด FFmpeg"
 (cd "$DEST/app" && "$DEST/venv/bin/python" -u -m loader.ffmpeg_setup) | while read -r l; do echo "$l"; case "$l" in *%) n="${l//[!0-9]/}"; step $((55 + ${n:-0} * 38 / 100)) "โหลด FFmpeg";; esac; done || fail "โหลด FFmpeg ไม่ได้"
 
-step 95 "สร้างไอคอนโปรแกรม"
+step 94 "เช็กเวอร์ชันล่าสุด"
+(cd "$DEST/app" && PYTHONPATH="$DEST/app" "$DEST/venv/bin/python" -m loader --newest) || true
+VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$DEST/app/loader/__init__.py")"
+
+step 98 "สร้างไอคอนโปรแกรม"
 if [ "$OS" = Darwin ]; then
   xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
   APPS=/Applications; [ -w "$APPS" ] || APPS="$HOME/Applications"; mkdir -p "$APPS"

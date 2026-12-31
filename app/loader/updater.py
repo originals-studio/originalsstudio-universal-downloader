@@ -26,10 +26,10 @@ class Updater:
                            capture_output=True, text=True, timeout=120, **POPEN)
         return r.stdout.strip() if r.returncode == 0 else ""
 
-    def _install(self, *pkgs):
+    def _install(self, *pkgs, limit=600):
         uv = tool("uv")
         r = subprocess.run([uv, "pip", "install", "--python", python(), "--upgrade", *pkgs], capture_output=True,
-                           encoding="utf-8", errors="replace", timeout=600, **POPEN)
+                           encoding="utf-8", errors="replace", timeout=limit, **POPEN)
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(f"\n[update] {' '.join(pkgs)} -> {r.returncode}\n{r.stderr[-2000:]}\n")
         return r.returncode == 0

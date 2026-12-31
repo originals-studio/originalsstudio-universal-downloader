@@ -407,17 +407,34 @@ function paintFrame(c, b, t, x, y, w, hh, then) {
   const k = i % per, r = w / hh, sw = Math.min(b.w, b.h * r), sh = sw / r;
   c.drawImage(im, (k % b.cols) * b.w + (b.w - sw) / 2, Math.floor(k / b.cols) * b.h + (b.h - sh) / 2, sw, sh, x, y, w, hh); return true;
 }
+/** The sound as a row of soft bars, each as tall as that moment is loud: the song's own shape, easy on the eye. up: 0 a row of dots, 1 the whole of it. */
+function paintWave(c, [low, high, loud], W, H, k, up) {
+  const wide = 3 * k, step = 6 * k, n = Math.floor((W - 6 * k) / step), left = (W - n * step + step - wide) / 2, room = H - 26 * k, top = Math.max(...loud) || 1, tall = [];
+  for (let i = 0; i < n; i++) {  // mostly how loud it is, with a little of its peak, so a drum still stands out
+    let sum = 0, peak = 0; const a = Math.floor((i / n) * loud.length), z = Math.max(a + 1, Math.floor(((i + 1) / n) * loud.length)); for (let j = a; j < z; j++) { sum += loud[j]; peak = Math.max(peak, low[j], high[j]); }
+    tall.push(0.72 * (sum / (z - a) / top) + 0.28 * (peak / 250));
+  }
+  const most = Math.max(...tall) || 1; c.beginPath();
+  tall.forEach((v, i) => { const wave = Math.min(1, Math.max(0, up * 1.6 - (i / n) * 0.6)), t = Math.max(wide, (v / most) ** 0.85 * room * wave); c.roundRect(left + i * step, (H - t) / 2, wide, t, wide / 2); }); c.fill();
+}
+/* what is taken decides what the strip shows: the picture for a video, the sound itself for sound */
+const asWave = (d) => kindOf(spec.format) === "audio" || (!!d.wave && !d.boards.length && !(d.local && d.qualities.length));
+let growing = 0;
 function film(d) {
   const cv = $("film"); if (!cv || single() !== d) return;
   const k = devicePixelRatio || 1, W = Math.round(cv.clientWidth * k), H = Math.round(cv.clientHeight * k); if (!W || !H) return;
-  cv.width = W; cv.height = H; const c = cv.getContext("2d"), b = d.boards?.find((x) => x.h >= 45) || d.boards?.[0];
+  cv.width = W; cv.height = H; const c = cv.getContext("2d"), heard = asWave(d), b = d.boards?.find((x) => x.h >= H * 0.9) || d.boards?.[d.boards.length - 1]; cancelAnimationFrame(growing);
+  if (d.strip !== heard) { d.strip = heard; d.grown = 0; }
   if (d.local && !d.boards.length && d.qualities.length && !d.asked) { d.asked = true; const look = (exact) => api("frames", { id: d.id, exact }).then((r) => { if (r.sheet) { d.boards = [{ ...r.sheet, urls: [own(`/media/${d.id}/sheet.jpg`) + (exact ? "&exact" : "")] }]; filmAgain(); peekAgain(); if (r.more) look(true); } }); look(false); }
-  if (b) { const cw = H * (b.w / b.h), n = Math.max(1, Math.round(W / cw)), w = W / n, again = filmAgain; for (let i = 0; i < n; i++) paintFrame(c, b, ((i + 0.5) / n) * d.duration, i * w, 0, w + 1, H, again); return; }
-  if (d.wave && !d.peaks) { d.peaks = []; api("wave", { url: d.url }).then((r) => { d.peaks = r.peaks || []; filmAgain(); }); }
-  if (d.peaks?.length) {  // no pictures from this site, so the sound shows where things happen
-    const st = Math.max(4 * k, W / d.peaks.length), n = Math.floor(W / st), bar = st * 0.6; c.fillStyle = getComputedStyle(cv).color; c.beginPath();
-    for (let i = 0; i < n; i++) { const part = d.peaks.slice(Math.floor((i / n) * d.peaks.length), Math.max(Math.floor((i / n) * d.peaks.length) + 1, Math.floor(((i + 1) / n) * d.peaks.length))), t = Math.max(bar, (Math.max(...part) / 100) ** 0.8 * H * 0.74); c.roundRect(i * st + (st - bar) / 2, (H - t) / 2, bar, t, bar / 2); }
-    return c.fill();
+  const ask = heard && d.wave && !d.peaks; if (ask) { d.peaks = []; d.hearing = true; api("wave", { url: d.url }).then((r) => { d.peaks = r.peaks || []; d.hearing = false; filmAgain(); }); }
+  $("track").classList.toggle("hearing", heard && !!d.hearing);
+  if (b && !heard) { const cw = H * (b.w / b.h), n = Math.max(1, Math.round(W / cw)), w = W / n, again = filmAgain; for (let i = 0; i < n; i++) paintFrame(c, b, ((i + 0.5) / n) * d.duration, i * w, 0, w - (i < n - 1 ? 2 * k : 0), H, again); return; }
+  if (heard && d.hearing) return;
+  if (heard && d.peaks?.length) {
+    c.fillStyle = getComputedStyle(cv).color; if (matchMedia("(prefers-reduced-motion: reduce)").matches) d.grown = 1;
+    if (d.grown === 1) return paintWave(c, d.peaks, W, H, k, 1);
+    const from = performance.now(), step = (t) => { d.grown = Math.min(1, Math.max(0, t - from) / 520); c.clearRect(0, 0, W, H); paintWave(c, d.peaks, W, H, k, 1 - (1 - d.grown) ** 4); if (d.grown < 1) growing = requestAnimationFrame(step); };
+    return void (growing = requestAnimationFrame(step));
   }
   // neither pictures nor sound: a plain ruler, not made-up frames
   const step = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].find((s) => (s / d.duration) * W > 12 * k) || 7200; c.fillStyle = getComputedStyle($("track")).color; c.globalAlpha = 0.28;
@@ -426,14 +443,14 @@ function film(d) {
 const filmAgain = () => { const d = single(); if (d) film(d); };
 let filmId = 0; window.addEventListener("resize", () => { cancelAnimationFrame(filmId); filmId = requestAnimationFrame(filmAgain); });
 let peekAt = null;
-const peekAgain = () => { if (peekAt != null) peek(peekAt); };
+let peekHeld = false; const peekAgain = () => { if (peekAt != null) peek(peekAt, peekHeld); };
 /** Show the moment under the pointer, large. */
-function peek(t) {
-  const d = single(), cv = $("scrub"), box = $("screen"), head = $("head"); if (!d || !cv) return; peekAt = t;
+function peek(t, held) {
+  const d = single(), cv = $("scrub"), box = $("screen"), head = $("head"); if (!d || !cv) return; peekAt = t; peekHeld = !!held;
   const b = d.boards?.[d.boards.length - 1], at = $("at");
   head.classList.toggle("on", t != null); if (t != null) head.style.left = (t / d.duration) * 100 + "%";
   if (at) at.textContent = clock(t == null ? d.duration : t);
-  if (t == null || !b || playing) { cv.classList.remove("on"); box.classList.remove("scrub"); return; }
+  if (t == null || !b || (playing && !held)) { cv.classList.remove("on"); box.classList.remove("scrub"); return; }
   const w = d.local ? b.w : Math.round(box.clientWidth), hh = d.local ? b.h : Math.round(box.clientHeight); if (cv.width !== w || cv.height !== hh) { cv.width = w; cv.height = hh; }
   const c = cv.getContext("2d"); c.imageSmoothingQuality = "high"; if (paintFrame(c, b, t, 0, 0, w, hh, peekAgain)) { cv.classList.add("on"); box.classList.add("scrub"); }
 }
@@ -473,7 +490,7 @@ function trimmer(d) {
     onkeydown: (e) => { const s = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (s) { e.preventDefault(); peek(set(i, (trim || [0, d.duration])[i] + s * (e.shiftKey ? 10 : 1))); } }, onblur: () => peek(null),
     onpointerdown: (e) => {
       e.preventDefault(); e.stopPropagation(); const g = e.currentTarget, r = $("track").getBoundingClientRect(), off = e.clientX - (r.left + ((trim || [0, d.duration])[i] / d.duration) * r.width);
-      g.focus({ preventScroll: true }); g.setPointerCapture(e.pointerId); g.onpointermove = (m) => { m.stopPropagation(); peek(set(i, when(m, off))); };
+      g.focus({ preventScroll: true }); g.setPointerCapture(e.pointerId); g.onpointermove = (m) => { m.stopPropagation(); peek(set(i, when(m, off)), true); };
       g.onpointerup = g.onpointercancel = () => { g.onpointermove = g.onpointerup = g.onpointercancel = null; peek(null); };
     } });
   const ch = d.chapters.length > 1;
@@ -520,7 +537,7 @@ function drawMany(el) {
 }
 
 /* ------------------------------------------------------------ output settings */
-function setSpec(patch) { Object.assign(spec, patch); for (const k in spec) if (spec[k] === undefined) delete spec[k]; perKind[kindOf(spec.format)] = spec.format; drawMake(); }
+function setSpec(patch) { Object.assign(spec, patch); for (const k in spec) if (spec[k] === undefined) delete spec[k]; perKind[kindOf(spec.format)] = spec.format; drawMake(); const d = single(); if (d && $("film") && d.strip !== asWave(d)) film(d); }
 function choose(f) {
   const was = spec.format, open = single() && songOpen(single()); if (f === was) return;
   setSpec({ format: f, vcodec: undefined, acodec: undefined, vid: undefined, aid: undefined, abit: undefined, split: kindOf(f) === "extra" ? undefined : spec.split });

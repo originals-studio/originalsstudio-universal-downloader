@@ -184,6 +184,8 @@ def main():
     if os.environ.get("OL_CHECK"):
         return check()
     from . import selfupdate
+    if "--newest" in sys.argv:
+        return selfupdate.newest()
     selfupdate.wait_for_the_last()
     if already_open():
         return

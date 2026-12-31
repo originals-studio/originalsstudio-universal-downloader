@@ -3,7 +3,6 @@
 Runs separately from the window so a crash, a cancel or an engine update never
 takes the app down. Reads one JSON request on stdin, writes JSON lines on stdout.
 """
-import array
 import copy
 import json
 import os
@@ -348,7 +347,7 @@ def probe(ytdlp, req):
 
 # ---------------------------------------------------------------- the clip's sound, drawn on the trim bar
 
-WAVE = 480  # points across the bar
+WAVE = 2400  # points across the bar
 
 
 def headers_for(y, f):
@@ -360,28 +359,44 @@ def wave_source(y, info):
     """The lightest stream with sound. None when reading it would cost a real download."""
     dur = info.get("duration") or 0
     fs = [f for f in F.usable(info.get("formats") or []) if F.has_a(f) and F.direct(f)]
-    if not fs or not 0 < dur <= 1800:
+    if not fs or not 0 < dur <= 10800:
         return None
     main = max(f.get("language_preference") or -1 for f in fs)
     f = min((f for f in fs if (f.get("language_preference") or -1) == main), key=lambda f: (F.has_v(f), f.get("tbr") or f.get("abr") or 9e9))
     size = f.get("filesize") or f.get("filesize_approx") or (f.get("tbr") or f.get("abr") or 0) * 125 * dur
-    return {"url": f["url"], "duration": dur, "headers": headers_for(y, f)} if size <= 40e6 else None
+    return {"url": f["url"], "duration": dur, "headers": headers_for(y, f)} if size <= 45e6 else None
 
 
-def wave(src):
-    """Loudness along the clip, 0 to 100."""
-    rate, dur = 4000, src["duration"]
-    r = subprocess.run([tool("ffmpeg"), "-v", "error", "-nostdin", "-rw_timeout", "15000000", "-headers",
-                        "".join(f"{k}: {v}\r\n" for k, v in src["headers"].items()), "-i", src["url"], "-map", "0:a:0", "-t", f"{dur:.3f}",
-                        "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"], capture_output=True, stdin=subprocess.DEVNULL, timeout=60, **NO_WINDOW)
-    pcm = array.array("h", r.stdout[:len(r.stdout) // 2 * 2])
-    if len(pcm) < rate * min(dur, 1) * 0.5:
+def shape(path, dur):
+    """The sound as an editor draws it: for each point how far it swings down and up, and how loud it is, 0 to 250. Nothing for silence."""
+    import numpy as np
+    rate = 22050 if dur <= 900 else 8000
+    edges = np.arange(WAVE + 1) * max(WAVE, int(dur * rate)) // WAVE
+    p = subprocess.Popen([tool("ffmpeg"), "-v", "error", "-nostdin", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"],
+                         stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **NO_WINDOW)
+    rows, got = [], 0
+    with p:
+        for k in range(0, WAVE, 100):  # a part at a time, so hours of sound need little memory
+            at = edges[k:k + 100] - edges[k]
+            raw = p.stdout.read(int(edges[k + 100] - edges[k]) * 2)
+            got += len(raw) // 2
+            a = np.zeros(int(edges[k + 100] - edges[k]), "f4")
+            a[:len(raw) // 2] = np.frombuffer(raw[:len(raw) // 2 * 2], "<i2")
+            n = np.diff(np.append(at, len(a)))
+            rows.append([-np.minimum.reduceat(a, at), np.maximum.reduceat(a, at), np.sqrt(np.add.reduceat(a * a, at) / n)])
+        p.kill()  # whatever is left after the length the site gave
+    if got < rate * min(dur, 1) * 0.5:
         raise RuntimeError("no sound could be read")
-    step = dur * rate / WAVE
-    parts = [pcm[int(i * step):max(int(i * step) + 1, int((i + 1) * step))] for i in range(WAVE)]
-    loud = [sum(map(abs, p)) / len(p) if p else 0 for p in parts]
-    top = max(loud)
-    return [round(100 * v / top) for v in loud] if top > 20 else []
+    low, high, loud = (np.concatenate(x) for x in zip(*rows))
+    top = float(max(low.max(), high.max()))
+    return [np.clip(np.rint(x * 250 / top), 0, 250).astype(int).tolist() for x in (low, high, loud)] if top > 30 else []
+
+
+def wave(ytdlp, src):
+    with tempfile.TemporaryDirectory(prefix="ud-") as d:
+        p = Path(d) / "sound"
+        fetch(ytdlp, src, p)
+        return shape(p, src["duration"])
 
 
 # ---------------------------------------------------------------- tempo and key
@@ -412,6 +427,10 @@ def song(ytdlp, req):
     with tempfile.TemporaryDirectory(prefix="ud-") as d:
         p = Path(d) / "sound"
         fetch(ytdlp, req["src"], p)
+        try:  # the same sound, drawn: there long before tempo and key are
+            emit(ev="wave", value=shape(p, req["src"]["duration"]))
+        except (OSError, RuntimeError, ValueError):
+            pass
         return hear(p, req.get("told") or {})
 
 
@@ -1450,7 +1469,7 @@ def main():
         elif req["do"] == "probe":
             emit(ev="result", value=probe(ytdlp, req))
         elif req["do"] == "wave":
-            emit(ev="result", value=wave(req["src"]))
+            emit(ev="result", value=wave(ytdlp, req["src"]) if "src" in req else shape(req["path"], req["duration"]))
         elif req["do"] == "song":
             emit(ev="result", value=song(ytdlp, req))
         elif req["do"] == "hear":

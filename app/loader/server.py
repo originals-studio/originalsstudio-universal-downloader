@@ -44,7 +44,7 @@ class App:
         self.jobs.recall = self.recall
         self.updater = self.jobs.updater = Updater(self.pool, self.bus)
         self.window, self.luts, self._framed = None, set(), None
-        self.cache, self.waves, self.sounds, self.songs, self.pics, self.tints, self.gate = {}, {}, {}, {}, set(), {}, threading.Semaphore(4)
+        self.hearing, self.cache, self.waves, self.sounds, self.songs, self.pics, self.tints, self.gate = {}, {}, {}, {}, {}, set(), {}, threading.Semaphore(4)
         self.last_seen = time.time()
         self._tidy()
         self.pool.warm()
@@ -65,8 +65,8 @@ class App:
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(f"\n[page] {str(what)[:900]}\n")
 
-    def _ask(self, req, limit, light=False):
-        """One question to a fresh worker."""
+    def _ask(self, req, limit, light=False, on=None):
+        """One question to a fresh worker. on() gets every line of the answer as it comes."""
         with self.gate:
             with self.updater.lock:
                 p = self.pool.spawn("--light") if light else self.pool.take()
@@ -76,6 +76,8 @@ class App:
             try:
                 for m in talk(p, req):
                     out = m
+                    if on:
+                        on(m)
                 p.wait()
             finally:
                 timer.cancel()
@@ -170,13 +172,16 @@ class App:
         return None
 
     def api_wave(self, url):
-        """The clip's sound for the trim bar. Decoration: when it cannot be had, there is simply none."""
+        """The clip's sound for the trim bar. When it cannot be had, there is simply none."""
         if url.startswith("file:"):
             path, d = self.files[url[5:]]
             if url not in self.waves:
-                with self.looks:
-                    self.waves[url] = local.wave(path, d["duration"])
+                out = self._ask({"do": "wave", "path": path, "duration": d["duration"]}, 240, light=True)
+                self.waves[url] = out["value"] if out and out["ev"] == "result" else []
             return {"peaks": self.waves[url]}
+        coming = self.hearing.get(url)
+        if coming:  # tempo and key are being worked out from the same sound: one download is enough
+            coming.wait(75)
         src = self.waves.get(url)
         if isinstance(src, dict):
             out = self._ask({"do": "wave", "src": src}, 75)
@@ -190,9 +195,19 @@ class App:
             out = self._ask({"do": "hear", "path": path, "told": d["told"]}, 90, light=True)
             if out and out["ev"] == "result":
                 self.songs[url] = out["value"]
-        if url not in self.songs and url in self.sounds:
+        if url not in self.songs and url in self.sounds and self.sounds[url][0]["duration"] <= 1800:
             src, told = self.sounds[url]
-            out = self._ask({"do": "song", "src": src, "told": told}, 75)
+            drawn = self.hearing[url] = threading.Event()
+
+            def on(m):
+                if m["ev"] == "wave":
+                    self.waves[url] = m["value"]
+                    drawn.set()
+            try:
+                out = self._ask({"do": "song", "src": src, "told": told}, 75, on=on)
+            finally:
+                self.hearing.pop(url, None)
+                drawn.set()
             if out and out["ev"] == "result":
                 self.songs[url] = out["value"]
         return self.songs.get(url) or {"none": True}
@@ -241,9 +256,9 @@ class App:
             src = out["value"].pop("_src", None)  # holds the site's own headers, so it stays here
             if src:
                 self.sounds[out["value"]["url"]] = (src, out["value"]["told"])
-                if not out["value"]["boards"]:
+                if not isinstance(self.waves.get(out["value"]["url"]), list):
                     self.waves[out["value"]["url"]] = src
-                    out["value"]["wave"] = True
+                out["value"]["wave"] = True
             self.pics.update(x.get("thumb") for x in [out["value"], *out["value"].get("items", [])])
             self.cache[key] = (time.time(), out["value"])
             return out["value"]

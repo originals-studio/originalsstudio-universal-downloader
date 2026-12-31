@@ -1,8 +1,7 @@
 """Files that are already on this computer: what is in them, a look at them, and other versions of them.
 
-`look`, `thumb`, `sheet` and `wave` run inside the app and only start FFmpeg. `make` runs in a worker, like a download.
+`look`, `thumb` and `sheet` run inside the app and only start FFmpeg. `make` runs in a worker, like a download.
 """
-import array
 import hashlib
 import math
 import os
@@ -146,7 +145,7 @@ def look(path):
     asize = brate(a) / 8 * dur if a else 0
     out.update(kind="image" if still else "video" if v else "audio", duration=dur, hasAudio=bool(a), boards=[], posters=[], streams=[], subs=[], autoSubs=[], license="", date="", qualities=[], audio=None,
                chapters=[], thumb=f"/media/{out['id']}/thumb.jpg" if v or cover(i) else "", beat=bool(a) and not v and M.is_beat(title), told=M.said(title) if a else {},
-               track=str(tags.get("title") or ""), artist=str(tags.get("artist") or ""), album=str(tags.get("album") or ""), wave=bool(a) and not v and dur > 0)
+               track=str(tags.get("title") or ""), artist=str(tags.get("artist") or ""), album=str(tags.get("album") or ""), wave=bool(a) and dur > 0)
     if v:
         w, h = shown_size(v)
         rate = frame_rate(v)
@@ -245,23 +244,6 @@ def sheet(path, dest, dur, ratio, exact=False):
     r = subprocess.run([tool("ffmpeg"), "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-i", "pipe:0", "-vf", f"tile={cols}x{rows}", "-frames:v", "1",
                         "-pix_fmt", "yuvj420p", "-q:v", "4", str(dest)], input=b"".join(shots), capture_output=True, timeout=60, **E.NO_WINDOW)
     return {"cols": cols, "rows": rows, "count": n, "fps": n / dur, "w": w, "h": h} if r.returncode == 0 else None
-
-
-def wave(path, dur, n=E.WAVE):
-    """Loudness along the sound, 0 to 100."""
-    rate = 4000
-    p = subprocess.Popen([tool("ffmpeg"), "-v", "error", "-nostdin", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"],
-                         stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **E.NO_WINDOW)
-    step, loud = max(1, int(dur * rate / n)), []
-    with p:
-        while len(loud) < n:
-            pcm = array.array("h", (lambda b: b[:len(b) // 2 * 2])(p.stdout.read(step * 2)))
-            if not pcm:
-                break
-            pcm = pcm[::max(1, len(pcm) // 2000)]  # plenty for a bar two pixels wide
-            loud.append(sum(map(abs, pcm)) / len(pcm))
-    top = max(loud, default=0)
-    return [round(100 * v / top) for v in loud] if top > 20 else []
 
 
 # ---------------------------------------------------------------- another version of it

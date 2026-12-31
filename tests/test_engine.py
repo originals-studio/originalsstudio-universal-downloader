@@ -121,14 +121,26 @@ def test_probe(env):
 
 
 def test_wave_follows_the_sound(env, tmp_path):
-    p = MEDIA / "wave.wav"  # quiet, silent, loud: four seconds each
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=440:d=12", "-af", "volume='if(lt(t,4),0.2,if(lt(t,8),0,1))':eval=frame", str(p)], check=True)
-    w = call("wave", "", src={"url": f"{os.environ['FAKE_BASE']}/wave.wav", "duration": 12, "headers": {"X-Test": "1"}})[-1]["value"]
-    assert len(w) == 480 and max(w[165:315]) <= 1 and min(w[325:475]) >= 90 and all(12 <= v <= 28 for v in w[5:155])
-    src = call("probe", "https://fake.test/clip")[-1]["value"]["_src"]
-    assert src["url"].endswith("/a.webm") and call("wave", "", src=src)[-1]["ev"] == "result"
-    assert "_src" not in call("probe", "https://fake.test/long")[-1]["value"]
-    assert call("wave", "", src={**src, "url": src["url"] + "x"})[-1]["ev"] == "error"
+    p = MEDIA / "wave.wav"  # quiet, silent, loud: four seconds each. The upper half of the swing is cut to a half, as a real wave is never even
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "aevalsrc='(if(lt(t,4),0.2,if(lt(t,8),0,1)))*(max(0,sin(2764.6*t))*0.4+min(0,sin(2764.6*t))*0.8)':s=44100:d=12", str(p)], check=True)
+    low, high, loud = call("wave", "", src={"url": f"{os.environ['FAKE_BASE']}/wave.wav", "duration": 12, "headers": {"X-Test": "1"}})[-1]["value"]
+    assert len(low) == len(high) == len(loud) == 2400
+    quiet, silent, full = slice(10, 790), slice(810, 1590), slice(1610, 2390)
+    assert all(45 <= v <= 55 for v in low[quiet]) and max(low[silent] + high[silent] + loud[silent]) == 0 and min(low[full]) >= 240
+    assert all(118 <= v <= 132 for v in high[full]), high[full][:9]
+    assert all(128 <= v <= 152 for v in loud[full]), (min(loud[full]), max(loud[full]))  # the two halves together: 140
+    v = call("probe", "https://fake.test/clip")[-1]["value"]
+    assert v["_src"]["url"].endswith("/a.webm") and call("wave", "", src=v["_src"])[-1]["ev"] == "result"
+    assert "_src" not in call("probe", "https://fake.test/long")[-1]["value"]  # two hours, and too large to read for a picture
+    assert call("wave", "", src={**v["_src"], "url": v["_src"]["url"] + "x"})[-1]["ev"] == "error"
+
+
+def test_tempo_and_wave_from_one_download(env):
+    v = call("probe", "https://fake.test/beat")[-1]["value"]
+    m = call("song", "", src=v["_src"], told=v["told"])
+    assert [x["ev"] for x in m if x["ev"] in ("wave", "result")] == ["wave", "result"]
+    drawn = next(x for x in m if x["ev"] == "wave")["value"]
+    assert drawn == call("wave", "", src=v["_src"])[-1]["value"] and max(drawn[0] + drawn[1]) == 250
 
 
 def test_probe_playlist(env):

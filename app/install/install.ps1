@@ -66,6 +66,8 @@ try {
   Say '4/5  ติดตั้ง FFmpeg (ไฟล์ใหญ่สุด รอสักครู่)'
   Push-Location $App
   try { Run $Py @('-m', 'loader.ffmpeg_setup') } finally { Pop-Location }
+  $env:PYTHONPATH = $App; Push-Location $App
+  try { & $Py -m loader --newest } catch {} finally { Pop-Location; $env:PYTHONPATH = $null }   # the newest version, whatever the age of this folder
 
   Say '5/5  สร้างไอคอนโปรแกรม'
   $sh = New-Object -ComObject WScript.Shell

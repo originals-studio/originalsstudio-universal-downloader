@@ -284,6 +284,8 @@ FunctionEnd
 Section
   !insertmacro CLOSEAPP
   ; an older version goes, whichever way it was installed; settings and the list of files (data) stay
+  RMDir /r "$INSTDIR\app.before"
+  Rename "$INSTDIR\app" "$INSTDIR\app.before"   ; goes at the end, or stays if it is newer than this and there is no internet
   RMDir /r "$INSTDIR\app"
   RMDir /r "$INSTDIR\app.old"
   RMDir /r "$INSTDIR\update"
@@ -307,6 +309,18 @@ Section
   WriteRegDWORD HKCU "${UNKEY}" "EstimatedSize" ${KB}
   WriteRegStr HKCU "${APPID}" "DisplayName" "${NAME}"
   WriteRegStr HKCU "${APPID}" "IconUri" "$INSTDIR\app\assets\icon.png"
+  ; whatever the day this file was made, what ends up installed is the newest: program and engine
+  ${IfNot} ${Silent}
+    GetDlgItem $1 $Dialog 1004   ; how long is not known: the bar runs instead of standing still
+    System::Call 'user32::GetWindowLongPtrW(p r1, i -16) p .r2'
+    IntOp $2 $2 | 8
+    System::Call 'user32::SetWindowLongPtrW(p r1, i -16, p r2)'
+    SendMessage $1 0x40A 1 30
+  ${EndIf}
+  SetOutPath $INSTDIR
+  nsExec::Exec /TIMEOUT=300000 '"${EXE}" -m loader --newest'
+  Pop $0
+  SetOutPath "$INSTDIR\app"
   ; the window needs WebView2: part of Windows 11 and of an updated Windows 10. Without it the app opens in the browser instead.
   ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
   ReadRegStr $1 HKCU "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
@@ -331,6 +345,7 @@ Section Uninstall
   SetOutPath $TEMP
   RMDir /r "$INSTDIR\app"
   RMDir /r "$INSTDIR\app.old"
+  RMDir /r "$INSTDIR\app.before"
   RMDir /r "$INSTDIR\update"
   RMDir /r "$INSTDIR\venv"
   RMDir /r "$INSTDIR\python"

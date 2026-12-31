@@ -286,7 +286,8 @@ def test_app_reads_converts_and_serves(tmp_path, monkeypatch):
         for bad in (("file", "wrong"), ("other", i["token"])):
             with pytest.raises(urllib.error.HTTPError):
                 get(*bad)
-        assert call("wave", url=by["song.mp3"]["url"])["peaks"]
+        for n in ("song.mp3", "clip.mp4"):  # a video has a sound to show as well
+            assert by[n]["wave"] and [len(x) for x in call("wave", url=by[n]["url"])["peaks"]] == [2400] * 3
         ids = call("convert", items=[{"id": clip["id"]}, {"id": by["song.mp3"]["id"]}], spec={"format": "wav"})["added"]
         for _ in range(150):
             jobs = [j for j in call("state")["jobs"] if j["id"] in ids]

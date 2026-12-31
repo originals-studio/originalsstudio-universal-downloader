@@ -193,6 +193,50 @@ def test_other_libraries_come_first(box, works):
     assert box.call("state")["version"] == ("9.0.0" if works else NOW)
 
 
+def install(box, before=None):
+    """What an installer does last. before: the version it found on this computer."""
+    uv = box.home / "bin/uv"
+    uv.parent.mkdir(exist_ok=True)
+    uv.write_text(f"#!/bin/sh\necho \"$@\" >> '{box.home}/uv.txt'\n")
+    uv.chmod(0o755)
+    if before:
+        shutil.copytree(box.home / "app", box.home / "app.before")
+        f = box.home / "app.before/loader/__init__.py"
+        f.write_text(f.read_text().replace(NOW, before))
+    r = subprocess.run([sys.executable, "-m", "loader", "--newest"], cwd=box.home, env=box.env, capture_output=True, text=True, timeout=100)
+    assert r.returncode == 0 and not (box.home / "app.before").exists() and not box.at.exists(), r.stderr
+    return re.search(r"installed (\S+)", r.stdout)[1]
+
+
+def test_an_old_installer_installs_the_newest(box):
+    box.offer("9.0.0")
+    (box.home / "data").mkdir()
+    (box.home / "data/update.json").write_text(json.dumps({"fails": {"9.0.0": 3}, "back": "9.0.0"}))  # whatever was before does not count
+    assert install(box, before="8.0.0") == "9.0.0"
+    assert "--upgrade yt-dlp" in (box.home / "uv.txt").read_text()  # the engine as well
+    box.open()
+    s = box.call("state")
+    assert s["version"] == "9.0.0" and not s["self"]["fresh"] and not s["self"]["ready"] and not s["self"]["back"]
+
+
+def test_the_newest_installer_changes_nothing(box):
+    box.offer(NOW)
+    assert install(box) == NOW
+
+
+@pytest.mark.parametrize("before,after", [("8.0.0", "8.0.0"), ("0.9.0", NOW), (None, NOW)])
+def test_installing_without_internet(box, before, after):
+    box.env["OL_UPDATE_URL"] = "http://127.0.0.1:9/latest.json"
+    assert install(box, before) == after and not (box.home / "uv.txt").exists()
+    box.open()
+    assert box.call("state")["version"] == after
+
+
+def test_installing_when_the_newest_is_broken(box):
+    box.offer("9.0.0", lambda d: (d / "loader/server.py").write_text("def broken(:\n"))
+    assert install(box) == NOW
+
+
 def test_no_place_no_updates(box):
     box.env["OL_UPDATE_URL"] = ""
     box.open()

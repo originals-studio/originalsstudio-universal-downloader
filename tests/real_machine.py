@@ -3,6 +3,7 @@ itself from a place on the same computer, and takes pictures.   python tests/rea
 The pictures also go to the log, small, as text."""
 import base64
 import functools
+import hashlib
 import json
 import os
 import platform
@@ -12,6 +13,7 @@ import sys
 import threading
 import time
 import urllib.request
+import zipfile
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -176,6 +178,28 @@ stop()
 start()
 check("and opens as usual after that", api("state")["version"] == now)
 stop()
+
+# the installer from before a newer version came out: what it leaves behind is the newer one
+if os.environ.get("INSTALLER"):
+    x = json.loads((place / "latest.json").read_text("utf-8"))
+    with zipfile.ZipFile(place / x["file"]) as a, zipfile.ZipFile(place / "app-99.0.0.zip", "w", zipfile.ZIP_DEFLATED) as z:
+        for i in a.infolist():
+            z.writestr(i, a.read(i).replace(now.encode(), b"99.0.0") if i.filename == "loader/__init__.py" else a.read(i))
+    (place / "latest.json").write_text(json.dumps({**x, "version": "99.0.0", "file": "app-99.0.0.zip", "sha256": hashlib.sha256((place / "app-99.0.0.zip").read_bytes()).hexdigest()}), "utf-8")
+    t = time.time()
+    r = subprocess.run([os.environ["INSTALLER"], "/S"] if WIN else ["bash", os.environ["INSTALLER"]], env={**os.environ, "OL_NO_LAUNCH": "1"}, input=b"\n", timeout=600)
+    print(f"installed again in {time.time() - t:.1f} s")
+    check("an older installer installs the newest", r.returncode == 0 and "99.0.0" in INIT.read_text("utf-8"), INIT.read_text("utf-8")[:40])
+    check("nothing is left over", not (HOME / "app.before").exists())
+    if WIN:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\UniversalDownloader") as k:
+            check("Windows lists the newest", winreg.QueryValueEx(k, "DisplayVersion")[0] == "99.0.0")
+    start()
+    s = api("state")
+    check("and it opens", s["version"] == "99.0.0" and s["native"], s["version"])
+    shot("5-installed")
+    stop()
 tail()
 print("::notice::" + (f"{len(bad)} wrong: {', '.join(bad)}" if bad else f"all right on {platform.platform()} {platform.machine()}"))
 sys.exit(bool(bad))

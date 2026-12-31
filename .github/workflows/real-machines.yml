@@ -23,7 +23,7 @@ jobs:
       - name: Install
         run: echo | OL_NO_LAUNCH=1 bash "Install - Mac.command" && ls -d "/Applications/Universal Downloader.app"
       - name: Use and update
-        run: python3 tests/real_machine.py shots
+        run: INSTALLER="Install - Mac.command" python3 tests/real_machine.py shots
       - name: Uninstall
         run: echo y | bash "Uninstall - Mac.command" && test ! -e "/Applications/Universal Downloader.app" && test ! -e "$HOME/Library/Application Support/UniversalDownloader"
       - uses: actions/upload-artifact@v4
@@ -93,6 +93,7 @@ jobs:
           Get-ChildItem "$env:LOCALAPPDATA\UniversalDownloader"
       - name: Use and update
         run: python tests/real_machine.py shots
+        env: { INSTALLER: "Universal Downloader Setup.exe" }
       - name: Uninstall
         run: |
           $u = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\UniversalDownloader'

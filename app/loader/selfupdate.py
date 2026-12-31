@@ -24,7 +24,7 @@ from .paths import APP_DIR, DATA, HOME, LOG, MAC, WIN, python, tool
 from .store import JsonFile
 
 SOURCE = "https://raw.githubusercontent.com/originals-studio/originalsstudio-universal-downloader/main/updates/latest.json"
-SPOT, OLD = HOME / "update", HOME / "app.old"
+SPOT, OLD, BEFORE = HOME / "update", HOME / "app.old", HOME / "app.before"  # BEFORE: what an installer found
 NEW, READY = SPOT / "new", SPOT / "ready.json"
 AFTER = DATA / "restart"  # the number of the process a new one has to wait for
 STARTS, FAILS, MOST = 3, 3, 300_000_000
@@ -269,8 +269,9 @@ class SelfUpdate:
             m.pop("trying")
             m["now"] = __version__
             m.pop("back", None)
+            quiet = m.pop("quiet", False)  # just installed: nothing was there before that is different now
             self.memory.save()
-            self.state.update(fresh=True, notes=m.get("notes", []), back="")
+            self.state.update(fresh=not quiet, notes=m.get("notes", []), back="")
             threading.Thread(target=lambda: [shutil.rmtree(p, ignore_errors=True) for p in (OLD, SPOT)], daemon=True).start()
         elif self.state["fresh"]:
             self.state["fresh"] = False  # said once
@@ -318,8 +319,8 @@ class SelfUpdate:
                 raise ValueError("not the version it says")
             if needs(NEW) == needs(APP_DIR) and not starts(NEW):  # with other libraries this is tried once they are there
                 fails[x["version"]] = fails.get(x["version"], 0) + 1
-                self.state["error"] = f"เวอร์ชัน {x['version']} เปิดบนเครื่องนี้ไม่ได้ ใช้เวอร์ชันเดิมต่อไป"
                 shutil.rmtree(NEW, ignore_errors=True)
+                self.state["error"] = f"เวอร์ชัน {x['version']} เปิดบนเครื่องนี้ไม่ได้ ใช้เวอร์ชันเดิมต่อไป"
                 return
             t = READY.with_suffix(".tmp")
             t.write_text(json.dumps({"version": x["version"], "notes": x["notes"]}, ensure_ascii=False), "utf-8")
@@ -335,3 +336,42 @@ class SelfUpdate:
             if self.settings["selfUpdate"]:
                 self.check()
             time.sleep(1800 if self.state["error"] else 21600)
+
+
+# ---- at the end of an installation
+
+def newest():
+    """An installer brings what was there on the day it was made. This makes the newest out of it, program and engine, before the
+    first opening. Without internet what came with the installer stays, or what was on this computer already, if that is newer."""
+    from .updater import Updater
+
+    class Alone:
+        def send(self, *a):
+            pass
+        drain = warm = send
+    if not installed():
+        return
+    os.chdir(HOME)
+    try:
+        s = SelfUpdate(Alone(), {})
+        for k in ("trying", "back", "starts", "quiet"):
+            s.memory.value.pop(k, None)
+        s.memory.save()
+        there = not s.check(asked=True)["error"] and s.state["on"]
+        if at_start():
+            m = JsonFile("update.json", {})
+            m.value["quiet"] = True
+            m.save()
+        elif BEFORE.exists() and number(says(BEFORE)) > number(__version__) and needs(BEFORE) == needs(APP_DIR) and starts(BEFORE):
+            swap(BEFORE, OLD)
+            _windows_list(says(HOME / "app"))
+            note(f"{says(HOME / 'app')} was here already and stays")
+        if there:
+            u = Updater(Alone(), Alone())
+            u._install = lambda *p, f=u._install: f(*p, limit=120)
+            u.run()
+    except Exception as e:
+        note(f"newest: {e!r}")
+    finally:
+        shutil.rmtree(BEFORE, ignore_errors=True)
+    print(f"installed {says(HOME / 'app')}", flush=True)
