@@ -597,6 +597,8 @@ def video_encoder(codec, v, gpu, mbps=0):
     if codec == "h264":
         return a + ["-pix_fmt", "yuv420p", "-profile:v", "high"]
     ten = "10" in (v.get("pix_fmt") or "")
+    if ten and enc.endswith("videotoolbox"):
+        a += ["-profile:v", "main10"]  # left to itself, a Mac makes eight bits of it
     return a + ["-pix_fmt", ("yuv420p10le" if enc == "" else "p010le") if ten else "yuv420p"]
 
 
