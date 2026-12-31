@@ -15,7 +15,7 @@ if sys.argv[1] == "make":
     D.mkdir(exist_ok=True)
     if not (D / "weights.ckpt").exists():
         urllib.request.urlretrieve(P.WEIGHTS[0], D / "weights.ckpt")
-    subprocess.check_call([sys.executable, str(ROOT / "build/separator/make.py"), str(D / "weights.ckpt"), str(D), str(FRAMES)])
+    subprocess.check_call([sys.executable, str(ROOT / "build/separator/make.py"), str(D / "weights.ckpt"), str(D), str(FRAMES), *sys.argv[2:3]])
     P.spectrum(P.trial())[1][:FRAMES].astype("<f4").tofile(D / "in.f32")
     lib = P.fetch("win", lambda p: None)
     for f in lib.rglob("DirectML.dll"):
@@ -58,8 +58,10 @@ else:
     sys.path.insert(0, str(P.HERE / "win-1"))
     import onnxruntime as ort
     x = np.fromfile(D / "in.f32", "<f4").reshape(FRAMES, -1)
-    s = ort.InferenceSession(str(D / "cpu.onnx"), providers=["CPUExecutionProvider"])
+    s = ort.InferenceSession(str(D / (sys.argv + ["cpu.onnx"])[2]), providers=["CPUExecutionProvider"])
     a, b = s.run(None, {"sound": x})[0], np.fromfile(D / "out.0", "<f4").reshape(FRAMES, -1)
     like = np.corrcoef(a.ravel(), b.ravel())[0, 1]
+    wrong = np.abs(a - b).max(0) > 0.05 * np.abs(a).max()
+    print("wrong columns", wrong.sum(), "of", wrong.size, np.flatnonzero(np.diff(wrong.astype(int), prepend=0, append=0))[:24].tolist())
     print("like", like, "off by", np.abs(a - b).max(), "of", np.abs(a).max())
     sys.exit(not like > 0.999)

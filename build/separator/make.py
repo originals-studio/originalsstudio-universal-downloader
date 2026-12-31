@@ -207,8 +207,8 @@ class Graph:
         Path(path).write_bytes(m.SerializeToString())
 
 
-def main(ckpt, out, frames=T):
-    globals()["T"] = int(frames)  # shorter ones are for trials
+def main(ckpt, out, frames=T, depth=DEPTH):
+    globals().update(T=int(frames), DEPTH=int(depth))  # smaller ones are for trials
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     found = read(ckpt)
@@ -221,4 +221,4 @@ def main(ckpt, out, frames=T):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:4])
+    main(*sys.argv[1:5])
