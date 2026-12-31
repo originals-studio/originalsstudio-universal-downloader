@@ -4,7 +4,7 @@ name: Real machines
 on:
   workflow_dispatch:
   push:
-    paths: [.github/workflows/real-machines.yml, tests/real_machine.py]
+    paths: [.github/workflows/real-machines.yml, tests/real_machine.py, app/loader/**, app/web/**]
 permissions:
   contents: read
 concurrency:
@@ -29,6 +29,26 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "shots-${{ matrix.os }}", path: shots, if-no-files-found: ignore }
+
+  mac-files:  # every kind of file, with the FFmpeg a Mac gets
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: echo | OL_NO_LAUNCH=1 bash "Install - Mac.command"
+      - name: Convert and download
+        run: |
+          H="$HOME/Library/Application Support/UniversalDownloader"
+          "$H/bin/uv" pip install -q --python "$H/venv/bin/python" pytest pytest-xdist pillow
+          export PATH="$H/bin:$PATH" OL_MEDIA="$RUNNER_TEMP/media" PY="$H/venv/bin/python"
+          ffmpeg -version | head -1
+          bash tests/make_media.sh "$OL_MEDIA"
+          "$PY" -m pytest -q -n 3 --tb=short -p no:cacheprovider tests/test_local.py tests/test_engine.py
 
   setup:
     runs-on: ubuntu-latest

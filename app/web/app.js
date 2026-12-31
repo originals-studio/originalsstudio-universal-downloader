@@ -170,7 +170,9 @@ const picked = () => tray.filter((t) => t.on && !t.error);
 const findLinks = (t) => [...new Set((t.match(/https?:\/\/[^\s"'<>]+/gi) || []).map((u) => u.replace(/[),.;\]]+$/, "")))];
 
 /* ------------------------------------------------------------ light: every colour in the window comes from the cover in view */
-const silk = window.Silk($("silk")), heat = window.Heat($("heat")), hues = new Map(); let lit = "none", beam = [];
+/* the moving backgrounds need the graphics card. Whatever it does, the program itself opens */
+const art = (make, box, none) => { try { return make(box); } catch (e) { box.replaceChildren(); reportError(e); return none; } };
+const silk = art(window.Silk, $("silk"), { colours() {}, stir() {} }), heat = art(window.Heat, $("heat"), { show() {}, light() {} }), hues = new Map(); let lit = "none", beam = [];
 /** A colour of this hue with exactly this much light (WCAG luminance), so words on it are always readable. */
 function tone([h, s], y) {
   const f = (n, l) => { const k = (n + h / 30) % 12, a = s * Math.min(l, 1 - l); return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); }, rgb = (l) => [f(0, l), f(8, l), f(4, l)];

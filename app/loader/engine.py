@@ -621,6 +621,12 @@ AAC = ["-c:a", "aac", "-aac_coder", "fast"]
 ORIG_EXT = {"opus": "opus", "aac": "m4a", "alac": "m4a", "mp3": "mp3", "flac": "flac", "vorbis": "ogg"}
 
 
+def layout(a):
+    """Said out loud, because the FFmpeg for Apple silicon cannot always tell it by itself after a filter."""
+    name = a.get("channel_layout") or {1: "mono", 2: "stereo"}.get(a.get("channels"), "")
+    return [f"aformat=channel_layouts={name}"] if re.fullmatch(r"[\w.()]+", name) else []
+
+
 def audio_args(mode, a, spec, ext, section, change=()):
     """Arguments for the sound, copying the original whenever the target can hold it."""
     ac, kbps, depth, rate = a["codec_name"], int(spec.get("abit") or 0), int(spec.get("depth") or 24), int(spec.get("rate") or 0)
@@ -628,8 +634,8 @@ def audio_args(mode, a, spec, ext, section, change=()):
         mode = {"copy": {"aac": "aac", "mp3": "mp3", "opus": "opus", "vorbis": "vorbis", "flac": "flac", "alac": "alac"}.get(ac, "flac")}.get(mode, mode)
         out = audio_args(mode, {**a, "codec_name": "changed", "sample_fmt": "flt"}, spec, ext, section)
         if out[0] == "-af":
-            return ["-af", ",".join([*change, out[1]]), *out[2:]]
-        return ["-af", ",".join(change), *out]
+            return ["-af", ",".join([*change, out[1], *layout(a)]), *out[2:]]
+        return ["-af", ",".join([*change, *layout(a)]), *out]
     if mode == "copy":
         fits = {"webm": ("opus", "vorbis"), "mov": ("aac", "mp3", "alac"), "mp4": ("aac", "mp3", "opus", "flac", "alac", "ac3", "eac3")}
         if ext not in fits or ac in fits[ext]:
@@ -649,7 +655,7 @@ def audio_args(mode, a, spec, ext, section, change=()):
         af += [f"osr={rate}", "filter_size=64", "cutoff=0.97"]
     if depth == 16 and a.get("sample_fmt") not in ("s16", "s16p"):
         af += ["osf=s16", "dither_method=triangular"]
-    out = ["-af", "aresample=" + ":".join(af)] if af else []
+    out = ["-af", ",".join(["aresample=" + ":".join(af), *layout(a)])] if af else []
     if mode == "flac":
         return [*out, "-c:a", "flac", "-compression_level", "8", *(["-sample_fmt", "s16"] if depth == 16 else ["-sample_fmt", "s32", "-bits_per_raw_sample", "24"])]
     if mode == "alac":

@@ -79,7 +79,8 @@ def until(what, ok, limit):
 
 def tail():
     log = DATA / "log.txt"
-    print("---- log\n" + (log.read_text("utf-8", "replace")[-9000:] if log.exists() else "none"))
+    text = log.read_text("utf-8", "replace") if log.exists() else "none"
+    print("---- log\n" + "\n".join(x for x in text.splitlines() if not re.search(r"POST /api/(ping|state) .* 200", x))[-9000:])
 
 
 def start():
