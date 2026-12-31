@@ -36,12 +36,17 @@ int wmain(int, wchar_t** a) {
         std::vector<float> x(frames * 4100);
         std::ifstream(a[2], std::ios::binary).read((char*)x.data(), x.size() * 4);
         auto in = Ort::Value::CreateTensor<float>(Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault), x.data(), x.size(), shape, 2);
-        const char *i[] = {"sound"}, *m[] = {"mask"};
-        for (int k = 0; k < 2; k++) {
-            auto t = std::chrono::steady_clock::now();
-            auto y = s.Run(Ort::RunOptions{nullptr}, i, &in, 1, m, 1);
-            std::ofstream(a[3], std::ios::binary).write((const char*)y[0].GetTensorData<float>(), x.size() * 4);
-            printf("run %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
+        Ort::AllocatorWithDefaultOptions mem;
+        std::vector<Ort::AllocatedStringPtr> kept; std::vector<const char*> names;
+        for (size_t k = 0; k < s.GetOutputCount(); k++) { kept.push_back(s.GetOutputNameAllocated(k, mem)); names.push_back(kept.back().get()); }
+        const char* i[] = {"sound"};
+        auto t = std::chrono::steady_clock::now();
+        auto y = s.Run(Ort::RunOptions{nullptr}, i, &in, 1, names.data(), names.size());
+        printf("run %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
+        for (size_t k = 0; k < y.size(); k++) {
+            auto about = y[k].GetTensorTypeAndShapeInfo();
+            size_t size = about.GetElementCount() * (about.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 ? 2 : 4);
+            std::ofstream(std::wstring(a[3]) + L"." + std::to_wstring(k), std::ios::binary).write((const char*)y[k].GetTensorRawData(), size);
         }
     } catch (const std::exception& e) { printf("%s\n", e.what()); return 3; }
 }
