@@ -125,6 +125,9 @@ subprocess.run([sys.executable, "build/publish.py", str(place), "ลองอั
 srv = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(place)))
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 os.environ["OL_UPDATE_URL"] = f"http://127.0.0.1:{srv.server_port}/latest.json"
+ask(os.environ["OL_UPDATE_URL"], timeout=20).read()
+time.sleep(5)
+shot("0-before")  # what this test alone brings up
 start()
 time.sleep(8)
 s = api("state")
