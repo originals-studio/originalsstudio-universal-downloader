@@ -60,23 +60,26 @@ def api(name, body=None, limit=150):
 
 
 def until(what, ok, limit):
-    end = time.time() + limit
+    end, last = time.time() + limit, None
     while time.time() < end:
         try:
             if x := ok():
                 return x
-        except (OSError, KeyError, ValueError):
-            pass
+            last = x
+        except (OSError, KeyError, ValueError) as e:
+            last = repr(e)
         time.sleep(0.5)
-    check(what, False, f"not within {limit} s")
+    check(what, False, f"not within {limit} s, last: {last}")
     tail()
     shot("failed")
+    if not WIN:  # who asked for the local network
+        subprocess.run("log show --last 6m --style compact --predicate 'eventMessage CONTAINS[c] \"local network\" OR process == \"nehelper\"' | tail -15; ps ax -o pid,ppid,etime,command | grep -i '[p]ython\\|[W]ebKit'; defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString", shell=True)
     sys.exit(1)
 
 
 def tail():
     log = DATA / "log.txt"
-    print("---- log\n" + (log.read_text("utf-8", "replace")[-6000:] if log.exists() else "none"))
+    print("---- log\n" + (log.read_text("utf-8", "replace")[-9000:] if log.exists() else "none"))
 
 
 def start():
@@ -86,7 +89,7 @@ def start():
         os.startfile(HOME / "python/Universal Downloader.exe")
     else:
         app = next(p for p in (Path("/Applications/Universal Downloader.app"), Path.home() / "Applications/Universal Downloader.app") if p.exists())
-        subprocess.run(["open", "--env", "OL_UPDATE_URL=" + os.environ["OL_UPDATE_URL"], str(app)], check=True)
+        subprocess.run(["open", "--env", "OL_TRACE=1", "--env", "OL_UPDATE_URL=" + os.environ["OL_UPDATE_URL"], str(app)], check=True)
     # asked in a way that does not touch what the page itself does
     until("it opens", lambda: api("ping")["pages"], 120)
     print(f"open after {time.time() - t:.1f} s")
@@ -135,8 +138,8 @@ check("reads a link", not v.get("error"), v.get("error") or v.get("title"))
 if not v.get("error"):
     item = {k: v.get(k) for k in ("url", "title", "channel", "thumb", "duration")}
     got = made([api("add", {"items": [item], "spec": {"format": f, "quality": 1080}})["added"][0] for f in ("mp4", "mp3", "wav")])
-    src = next(f["path"] for j in got if j["spec"]["format"] == "mp4" for f in j["files"])
-    f = api("local", {"paths": [src]})["files"][0]
+    src = next(j["id"] for j in got if j["spec"]["format"] == "mp4")
+    f = api("local", {"job": src, "made": True})["files"][0]
     check("reads a file", not f.get("error"), f.get("error") or f["title"])
     for spec in ({"format": "mp4", "quality": 1080, "shape": "9:16", "fit": "blur", "loud": -14}, {"format": "prores"}):
         made(api("convert", {"items": [{"id": f["id"]}], "spec": spec})["added"])

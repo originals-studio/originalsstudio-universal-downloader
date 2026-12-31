@@ -6,11 +6,13 @@ import os
 import queue
 import re
 import secrets
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, frame, local, osutil
@@ -58,6 +60,10 @@ class App:
         self.program.opened()
         return {"version": __version__, "platform": "win" if WIN else "mac" if MAC else "linux", "settings": self.settings.value,
                 "jobs": self.jobs.jobs, "engine": self.updater.state, "self": self.program.state, "native": bool(self.window), "frame": frame.state(self.window)}
+
+    def api_oops(self, what=""):
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(f"\n[page] {str(what)[:900]}\n")
 
     def _ask(self, req, limit, light=False):
         """One question to a fresh worker."""
@@ -421,8 +427,9 @@ def make_server(app, port=0):
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def log_message(self, *a):
-            pass
+        def log_message(self, form, *a):
+            if os.environ.get("OL_TRACE"):
+                print(f"{time.time() % 1000:.2f} {self.client_address[1]}", re.sub(r"\bk=[^& ]+", "k=…", form % a), file=sys.stderr)
 
         def _host_ok(self):  # stops other websites from reaching us through DNS tricks
             return self.headers.get("Host", "") in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}")
@@ -533,6 +540,11 @@ def make_server(app, port=0):
 
     class S(ThreadingHTTPServer):
         daemon_threads = True
+        request_queue_size = 64  # a page asks for many things at once
+
+        def server_bind(self):  # the usual way also looks this computer's name up, which on a Mac can take long or ask for the local network
+            TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
 
         def handle_error(self, request, client_address):
             pass  # a closed window drops its connections, that is normal

@@ -40,7 +40,7 @@ async function api(name, body) {
     const r = await fetch("/api/" + name, { method: "POST", headers: { "X-Token": TOKEN }, body: JSON.stringify(body || {}) });
     if (!r.ok) throw 0;
     return await r.json();
-  } catch { return { error: { code: "app", msg: "โปรแกรมหยุดทำงาน ปิดแล้วเปิดใหม่อีกครั้ง" } }; }
+  } catch { return { error: { code: "app", off: true, msg: "โปรแกรมหยุดทำงาน ปิดแล้วเปิดใหม่อีกครั้ง" } }; }
 }
 function toast(msg, name, fn) {
   const box = $("toasts"); box.replaceChildren();  // one message at a time
@@ -159,7 +159,7 @@ function desk(to) {
   ({ tray, trayTitle, trim, tags, found, song, spec, perKind, fine, allFormats, playing, held } = desks[to]); now = null;
 }
 /** Go to one of the three places. */
-function turn(to) { if (to !== "list") { if (to !== here) { hush(); playing = false; } desk(to); } page = to; }
+function turn(to) { if (to !== "list") { if (to !== here) { hush(); playing = false; } desk(to); } else { playing = false; now = null; } page = to; }
 /** Finish something on the desk it was begun on, even if the other is in front by now. */
 function at(name, fn) { const was = here; desk(name); fn(); desk(was); }
 const inHand = () => tray.length === 1 ? tray[0] : held;
@@ -380,8 +380,8 @@ function still(d) {
 function drawOne(el, d) {
   const best = d.qualities[0], yt = d.site === "Youtube" && d.id, tall = best && best.w && best.h && best.w < best.h, cover = d.apple && !playing;
   const box = d.local ? localScreen(d) : screen(cover ? 1 : tall ? best.w / best.h : 16 / 9, playing ? h("iframe", { id: "player", title: "ตัวอย่างคลิป", allow: "autoplay; encrypted-media; fullscreen", referrerpolicy: "strict-origin-when-cross-origin", onload: hello,
-    src: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(d.id)}?enablejsapi=1&autoplay=1&origin=${encodeURIComponent(location.origin)}` }) : still(d), h("canvas", { id: "scrub" }),
-    !playing && yt && h("button.play", { "aria-label": "เล่นตัวอย่าง", title: "เล่นเพื่อหาช่วงที่ต้องการ", onclick: () => { playing = true; now = null; drawStage(); } }, icon("play")),
+    src: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(d.id)}?enablejsapi=1&autoplay=${now && resting ? 0 : 1}&start=${Math.floor(now || 0)}&origin=${encodeURIComponent(location.origin)}` }) : still(d), h("canvas", { id: "scrub" }),
+    !playing && yt && h("button.play", { "aria-label": "เล่นตัวอย่าง", title: "เล่น (Space)", onclick: playOrPause }, icon("play")),
     !playing && d.duration > 0 && h("span.at.time", { id: "at" }, clock(d.duration)));
   box.id = "screen"; if (d.beat || song.on) findSong(d);
   const help = songOpen(d); el.classList.toggle("music", help); if (!help) hush();
@@ -441,8 +441,20 @@ let now = null;
 const hello = () => { const w = $("player")?.contentWindow; w && w.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*"); };
 window.addEventListener("message", (e) => {
   if (!/^https:\/\/www\.youtube(-nocookie)?\.com$/.test(e.origin)) return;
-  try { const m = JSON.parse(e.data); if (m.info && typeof m.info.currentTime === "number") { const first = now === null; now = m.info.currentTime; if (first) document.querySelectorAll(".points .live").forEach((b) => (b.hidden = false)); const d = single(), hd = $("head"); if (d && hd && peekAt == null) { hd.classList.add("on"); hd.style.left = Math.min(100, (now / d.duration) * 100) + "%"; } } } catch { /* not ours */ }
+  try { const m = JSON.parse(e.data), st = m.info?.playerState; if (typeof st === "number") rest(st !== 1 && st !== 3); if (m.info && typeof m.info.currentTime === "number") { const first = now === null; now = m.info.currentTime; if (first) document.querySelectorAll(".points .live").forEach((b) => (b.hidden = false)); const d = single(), hd = $("head"); if (d && hd && peekAt == null) { hd.classList.add("on"); hd.style.left = Math.min(100, (now / d.duration) * 100) + "%"; } } } catch { /* not ours */ }
 });
+/* the clip can be stopped and moved from here too: with Space, with the button beside the times, or by a click on the strip */
+let resting = false;
+const tube = (func, ...args) => $("player")?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args }), "*");
+const canPlay = (d) => !!d && d.duration > 0 && (d.local ? !d.noPlay : d.site === "Youtube" && !!d.id);
+function rest(on) { resting = on; const b = $("hold"); if (b) { b.replaceChildren(icon(on ? "play" : "pause")); b.title = (on ? "เล่นต่อ" : "หยุด") + " (Space)"; b.setAttribute("aria-label", on ? "เล่นต่อ" : "หยุด"); } }
+function playOrPause() {
+  const v = $("player");
+  if (!playing || !v) { if (!canPlay(single())) return; playing = true; now = null; resting = false; return drawStage(); }
+  if (v.nodeName === "VIDEO") return v.paused ? v.play() : v.pause();
+  tube(resting ? "playVideo" : "pauseVideo"); rest(!resting);
+}
+function goTo(t) { const v = $("player"); if (!playing || !v) return; v.nodeName === "VIDEO" ? (v.currentTime = t) : tube("seekTo", t, true); }
 let trimSet = null;
 function trimmer(d) {
   const set = (i, v) => {
@@ -464,9 +476,10 @@ function trimmer(d) {
     } });
   const ch = d.chapters.length > 1;
   return h("div.trim", {},
-    h("div.track", { id: "track", onpointermove: (e) => peek(when(e)), onpointerleave: () => peek(null), onclick: (e) => { const v = $("player"); if (playing && v?.nodeName === "VIDEO" && !e.target.closest(".grip")) v.currentTime = when(e); } }, h("canvas", { id: "film" }), d.chapters.slice(1).map((c) => h("div.tick", { style: { left: (c.start / d.duration) * 100 + "%" } })),
+    h("div.track", { id: "track", onpointermove: (e) => peek(when(e)), onpointerleave: () => peek(null), onclick: (e) => { if (!e.target.closest(".grip")) goTo(when(e)); } }, h("canvas", { id: "film" }), d.chapters.slice(1).map((c) => h("div.tick", { style: { left: (c.start / d.duration) * 100 + "%" } })),
       h("div.cut.a", { id: "c0" }), h("div.cut.b", { id: "c1" }), h("div.sel", { id: "sel" }), h("div.head", { id: "head" }), grip(0, "จุดเริ่ม"), grip(1, "จุดจบ")),
     h("div.points", {}, field(0, "เวลาเริ่ม"), h("span.dim", {}, "ถึง"), field(1, "เวลาจบ"), h("span.dim.cut1", { id: "tlen" }),
+      h("button.soft.live.hold", { id: "hold", hidden: now === null, title: (resting ? "เล่นต่อ" : "หยุด") + " (Space)", "aria-label": resting ? "เล่นต่อ" : "หยุด", onclick: playOrPause }, icon(resting ? "play" : "pause")),
       h("button.soft.live", { hidden: now === null, title: "ปุ่มลัด I", onclick: () => set(0, now) }, "เริ่มตรงที่เล่น"), h("button.soft.live", { hidden: now === null, title: "ปุ่มลัด O", onclick: () => set(1, now) }, "จบตรงที่เล่น"),
       ch ? h("select", { id: "tch", "aria-label": "เลือกตอน", onchange: (e) => { const c = d.chapters[e.target.value]; trim = c ? [c.start, Math.min(c.end, d.duration)] : null; placeTrim(); drawWill(); } }, h("option", { value: "" }, "ทั้งคลิป"), h("option", { value: "x", hidden: true }, "เลือกช่วงเอง"), d.chapters.map((c, i) => h("option", { value: String(i) }, `${clock(c.start)}  ${c.title}`)))
         : h("button.soft", { id: "treset", onclick: () => { trim = null; placeTrim(); drawWill(); } }, "ใช้ทั้งคลิป")));
@@ -490,7 +503,7 @@ document.addEventListener("keydown", (e) => {
     if (go && !(e.code === "KeyZ" && typing)) { e.preventDefault(); return go(); }
   }
   if (e.target.closest?.("input,textarea,select,dialog") || e.ctrlKey || e.metaKey) return;
-  if (e.code === "Space" && single()?.local && single().duration && page === "conv" && !e.target.closest?.("button")) { e.preventDefault(); return playLocal(); }
+  if (e.code === "Space" && page !== "list" && !open && !e.target.closest?.("button") && canPlay(single())) { e.preventDefault(); return playOrPause(); }
   if (now !== null && playing && trimSet) { if (e.code === "KeyI") trimSet(0, now); if (e.code === "KeyO") trimSet(1, now); }
 });
 
@@ -777,22 +790,21 @@ function localHeading(d) {
 function localScreen(d) {
   const q = d.qualities[0], t = inHand(), own16 = q ? q.w / q.h : d.thumb ? 1 : 16 / 9, form = kindOf(spec.format) !== "audio" && q && spec.shape ? spec.shape.split(":").map(Number) : null, fit = form ? spec.fit || "crop" : "";
   const old = playing && $("player")?.nodeName === "VIDEO" && $("player").dataset.id === d.id ? $("player") : null, stop = () => { playing = false; now = null; drawStage(); };
-  const player = playing && (old || h("video", { id: "player", "data-id": d.id, src: own(`/media/${d.id}/file`), autoplay: true, playsinline: true, onclick: playLocal, onended: stop, onloadedmetadata: (e) => { if (trim) e.target.currentTime = trim[0]; },
+  const player = playing && (old || h("video", { id: "player", "data-id": d.id, src: own(`/media/${d.id}/file`), autoplay: true, playsinline: true, onplay: () => rest(false), onpause: () => rest(true), onclick: playOrPause, onended: stop, onloadedmetadata: (e) => { if (trim) e.target.currentTime = trim[0]; },
     onerror: () => { stop(); d.noPlay = true; drawStage(); toast("ตัวอย่างเล่นไฟล์แบบนี้ไม่ได้ แต่เลื่อนดูภาพและแปลงได้ปกติ"); },
     ontimeupdate: (e) => { const first = now === null; now = e.target.currentTime; if (first) document.querySelectorAll(".points .live").forEach((b) => (b.hidden = false)); const hd = $("head"); if (hd && peekAt == null) { hd.classList.add("on"); hd.style.left = Math.min(100, (now / d.duration) * 100) + "%"; } } }));
   const box = screen(form ? form[0] / form[1] : own16, fit === "blur" && h("img.behind", { src: own(d.thumb), alt: "" }), d.thumb ? still(d) : h("div.note", {}, icon("audio")), player, h("canvas", { id: "scrub" }),
-    !playing && d.duration > 0 && !d.noPlay && h("button.play", { "aria-label": "เล่นตัวอย่าง", title: "เล่น (Space)", onclick: playLocal }, icon("play")), !playing && d.duration > 0 && h("span.at.time", { id: "at" }, clock(d.duration)));
+    !playing && d.duration > 0 && !d.noPlay && h("button.play", { "aria-label": "เล่นตัวอย่าง", title: "เล่น (Space)", onclick: playOrPause }, icon("play")), !playing && d.duration > 0 && h("span.at.time", { id: "at" }, clock(d.duration)));
   if (fit) box.classList.add("fit-" + fit);
   const place = () => { const [x, y] = t.at || [0.5, 0.5]; box.style.setProperty("--x", x * 100 + "%"); box.style.setProperty("--y", y * 100 + "%"); }; place();
   if (fit === "crop" && Math.abs(own16 - form[0] / form[1]) > 0.01) {
     box.classList.add("movable"); box.append(h("span.hint", {}, "ลากภาพเพื่อจัดตำแหน่ง"));
     box.onpointerdown = (e) => { if (e.button || e.target.closest("button")) return; e.preventDefault(); box.setPointerCapture(e.pointerId); const r = box.getBoundingClientRect(), a = t.at || [0.5, 0.5], ar = form[0] / form[1], over = [Math.max(0, own16 / ar - 1) * r.width, Math.max(0, ar / own16 - 1) * r.height], x = e.clientX, y = e.clientY;
       box.classList.add("moving"); box.onpointermove = (m) => { t.at = [[m.clientX - x, over[0], a[0]], [m.clientY - y, over[1], a[1]]].map(([by, room, was]) => room ? Math.min(1, Math.max(0, was - by / room)) : 0.5); place(); };
-      box.onpointerup = box.onpointercancel = () => { box.onpointermove = box.onpointerup = box.onpointercancel = null; box.classList.remove("moving"); }; };
+      box.onpointerup = box.onpointercancel = (u) => { box.onpointermove = box.onpointerup = box.onpointercancel = null; box.classList.remove("moving"); if (playing && u.type === "pointerup" && Math.hypot(u.clientX - x, u.clientY - y) < 4) playOrPause(); }; };
   }
   return box;
 }
-function playLocal() { const v = $("player"); if (playing && v?.nodeName === "VIDEO") return v.paused ? v.play() : v.pause(); if (single()?.noPlay) return; playing = true; now = null; drawStage(); }
 
 function drawFiles(el) {
   const join = joins(), order = (i, by) => { const [t] = tray.splice(i, 1); tray.splice(i + by, 0, t); drawStage(); }, count = () => { $("many").textContent = `เลือก ${picked().length} จาก ${tray.length}`; $("allBtn").textContent = tray.every((t) => t.on) ? "ไม่เลือกเลย" : "เลือกทั้งหมด"; };
@@ -1114,8 +1126,9 @@ function listen() {
   };
 }
 (async () => {
-  $("logo").innerHTML = await (await fetch("logo.svg")).text();
-  S = await api("state");
+  const logo = async (left) => { try { const r = await fetch("logo.svg"); if (!r.ok) throw 0; $("logo").innerHTML = await r.text(); } catch { if (left) setTimeout(logo, 400, left - 1); } };
+  logo(5);
+  for (let left = 5; (S = await api("state")).error?.off && left; left--) await new Promise((r) => setTimeout(r, 400));  // one lost answer must not leave an empty window
   if (S.error) { document.body.textContent = ""; document.body.append(h("div.begin", {}, h("h1", {}, "เปิดจากไอคอน Universal Downloader"), h("p", {}, "หน้านี้ใช้ได้เฉพาะเมื่อเปิดผ่านโปรแกรม"))); return; }
   spec = { format: "mp4", quality: 0, ...S.settings.last }; delete spec.kind; if (!kindOf(spec.format)) spec.format = "mp4"; perKind[kindOf(spec.format)] = spec.format;
   const last = S.settings.convLast || {}, kind = kindIn(INTO, last.format); if (kind) { desks.conv.spec = { ...last }; desks.conv.perKind[kind] = last.format; }
