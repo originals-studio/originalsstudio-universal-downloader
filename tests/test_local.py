@@ -497,7 +497,7 @@ def test_separator_answers_without_its_engine():
     assert np.abs(P.sound(z) - x)[:, 100:-100].max() < 1e-4
 
 
-def test_the_processor_takes_over(tmp_path, monkeypatch, capsys):
+def test_the_processor_takes_over(tmp_path, monkeypatch):
     """The graphics card gives up in the middle: the song still comes out whole."""
     import numpy as np
     from loader import separate as P
