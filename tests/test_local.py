@@ -495,3 +495,28 @@ def test_separator_answers_without_its_engine():
     import numpy as np
     z, _ = P.spectrum(x)
     assert np.abs(P.sound(z) - x)[:, 100:-100].max() < 1e-4
+
+
+def test_the_processor_takes_over(tmp_path, monkeypatch, capsys):
+    """The graphics card gives up in the middle: the song still comes out whole."""
+    import numpy as np
+    from loader import separate as P
+    said = []
+
+    def network(way, lib):
+        said.append(way)
+        left = [2]
+
+        def run(x):
+            left[0] -= 1
+            if way == "card" and left[0] < 0:
+                raise RuntimeError("device removed")
+            return np.tile(np.array([0.25, 0], np.float32), x.size // 2).reshape(x.shape)
+        return run
+    monkeypatch.setattr(P, "network", network)
+    monkeypatch.setattr(P, "ways", lambda: [("card", "win"), ("cpu", "win")])
+    monkeypatch.setattr(P, "fetch", lambda *a: None)
+    src = song(tmp_path, 44100, 45)
+    r = P._separate(network("card", None), "card", src, {"index": 0, "sample_rate": "44100"}, 45, "voice", tmp_path, lambda *a: None, None, {})
+    x, v = numbers(src), numbers(r["voice"])
+    assert said == ["card", "cpu"] and x.shape == v.shape and np.abs(v - x / 4)[50:-50].max() < 0.004

@@ -17,8 +17,9 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from .osutil import POPEN
 from .paths import APP_DIR, DATA, MAC, WIN, python, tool
+
+NO_WINDOW = {"creationflags": 0x08000000} if WIN else {}  # and in the worker's own group, to end with it
 
 
 class _Later:
@@ -211,6 +212,7 @@ def network(way, lib):
     o.log_severity_level = 3
     if way == "card":
         o.enable_mem_pattern, o.execution_mode = False, ort.ExecutionMode.ORT_SEQUENTIAL
+        o.add_session_config_entry("ep.dml.disable_graph_fusion", "1")  # melted into one, the graph answers wrong: tests/dml_stand_in.py
         want = [("DmlExecutionProvider", {"performance_preference": "high_performance", "device_filter": "gpu"})]
     else:
         o.enable_mem_reuse = False  # reuse keeps every size there ever was: 8 GB instead of 2
@@ -275,7 +277,7 @@ def choose(on):
         lib = fetch(name, on)
         on(None)
         r = subprocess.run([python(), "-m", "loader.separate", "check", way, str(lib)], cwd=APP_DIR, capture_output=True, stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
-                           env={**os.environ, "PYTHONPATH": str(APP_DIR), "PYTHONUTF8": "1"}, timeout=900, **POPEN)
+                           env={**os.environ, "PYTHONPATH": str(APP_DIR), "PYTHONUTF8": "1"}, timeout=900, **NO_WINDOW)
         took = next((float(x[5:]) for x in r.stdout.splitlines() if x.startswith("took ")), None)
         sys.stderr.write(f"separator: {way} " + (f"{took:.2f} s a piece\n" if took is not None else f"does not work ({r.returncode}) {r.stderr[-1500:]}\n"))
         if took is None:
@@ -370,7 +372,7 @@ class Wave:
 
 def separate(src, stream, seconds, want, tmp, on, note, section=None):
     """src: a file; stream: its sound as FFprobe tells it; want: "music", "voice" or both. on(percent, seconds left), note(stage). Returns {part: file}."""
-    from .engine import NO_WINDOW, UserError
+    from .engine import UserError
     if section:
         seconds = section[1] - section[0]
     if seconds > HOURS * 3600:

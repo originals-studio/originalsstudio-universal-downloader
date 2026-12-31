@@ -32,7 +32,7 @@ int wmain(int, wchar_t** a) {
         Ort::ThrowOnError(Ort::GetApi().GetExecutionProviderApi("DML", ORT_API_VERSION, reinterpret_cast<const void**>(&api)));
         Ort::ThrowOnError(api->SessionOptionsAppendExecutionProvider_DML1(o, dml.Get(), queue.Get()));
         o.AddConfigEntry("session.disable_cpu_ep_fallback", "1");  // every step has to run on the card
-        const char* how = getenv("HOW"); std::string h = how ? how : "";
+        const char* how = getenv("HOW"); std::string h = how ? how : "alone";  // as the program does
         if (h == "alone") o.AddConfigEntry("ep.dml.disable_graph_fusion", "1");
         if (h == "plain") o.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
         Ort::Session s(env, a[1], o);
