@@ -542,3 +542,27 @@ def test_break_while_it_comes_in(env, tmp_path):
         assert streams(m[-1]["value"]["files"][0]["path"])[0]["video"]["nb_frames"] == "120"
     else:  # or said so: never half a clip
         assert not out
+
+
+def test_plain_file_is_read_to_know_it(env, tmp_path):
+    v = call("probe", "https://fake.test/plain")[-1]["value"]
+    assert [q["q"] for q in v["qualities"]] == [720] and v["qualities"][0]["h264"] and v["hasAudio"] and v["duration"] > 5
+    s, _ = streams(get(tmp_path, "https://fake.test/plain", format="mp4")[0]["path"])
+    assert s["video"]["codec_name"] == "h264" and s["audio"]["codec_name"] == "aac"
+    assert streams(get(tmp_path, "https://fake.test/plain", format="mp3")[0]["path"])[0]["audio"]["codec_name"] == "mp3"
+
+
+def test_plain_sound(env, tmp_path):
+    v = call("probe", "https://fake.test/plain-song")[-1]["value"]
+    assert not v["qualities"] and v["hasAudio"] and v["audio"]["codec"] == "aac"
+    assert streams(get(tmp_path, "https://fake.test/plain-song", format="wav")[0]["path"])[0]["audio"]["codec_name"].startswith("pcm")
+
+
+def test_heights_without_codecs(env, tmp_path):
+    v = call("probe", "https://fake.test/untold")[-1]["value"]
+    assert [q["q"] for q in v["qualities"]] == [1080, 720]  # the one that cannot be read is not offered
+    assert streams(get(tmp_path, "https://fake.test/untold", format="mp4", quality=720)[0]["path"])[0]["video"]["height"] == 720
+
+
+def test_says_why_there_is_nothing(env):
+    assert call("probe", "https://fake.test/asks")[-1]["code"] == "bot"

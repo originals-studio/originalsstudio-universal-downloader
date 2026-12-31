@@ -95,6 +95,8 @@ def load_engine():
 
 
 class Log:
+    said = []  # what the site was warned about: often the real reason there is nothing to download
+
     def debug(self, m):
         if not m.startswith("[debug]"):
             sys.stderr.write(m + "\n")
@@ -103,6 +105,7 @@ class Log:
         sys.stderr.write(m + "\n")
 
     def warning(self, m):
+        self.said.append(m)
         sys.stderr.write("WARNING " + m + "\n")
 
     def error(self, m):
@@ -227,6 +230,56 @@ def find_song(y, t):
     return {**A.dress(info, t), "_apple": {**t, "sure": sure, "found": info.get("title") or "", "by": info.get("channel") or info.get("uploader") or ""}}
 
 
+def learn(y, info):
+    """Many sites hand over plain files without saying what is in them. Read that from the files themselves, one of each size."""
+    if info.get("_type") in ("playlist", "multi_video"):
+        return info
+    fs = info.get("formats")
+    if not fs and info.get("url"):
+        fs = [{k: info[k] for k in ("url", "ext", "protocol", "http_headers", "width", "height", "fps", "tbr", "filesize", "filesize_approx") if info.get(k)} | {"format_id": info.get("format_id") or "0"}]
+    fs = [f for f in fs or [] if f.get("url") and not f.get("has_drm") and f.get("ext") != "mhtml"]
+    if not fs or any(F.has_v(f) or F.has_a(f) for f in fs):
+        return info
+    each = {}
+    for f in fs:  # the last one of a size is the best one of it
+        each[f.get("height") or f.get("format_id")] = f
+
+    def look(f):
+        try:
+            i = ffprobe_url(f["url"], headers_for(y, f))
+        except Exception as e:
+            sys.stderr.write(f"cannot tell what {f.get('format_id')} is: {e}\n")
+            return None
+        v, a = stream(i, "video"), stream(i, "audio")
+        if not v and not a:
+            return None
+        whole = i.get("format") or {}
+        info["duration"] = info.get("duration") or float(whole.get("duration") or 0) or None
+        size, rate = int(whole.get("size") or 0), int(whole.get("bit_rate") or 0) / 1000
+        f = {**f, "vcodec": v["codec_name"] if v else "none", "acodec": a["codec_name"] if a else "none", "tbr": f.get("tbr") or rate or None}
+        if size and F.direct(f):
+            f["filesize"] = f.get("filesize") or size
+        if v:
+            f.update(width=v.get("width"), height=v.get("height"), fps=f.get("fps") or rate_of(v))
+        elif a:
+            f["abr"] = f.get("abr") or rate or None
+        return f
+
+    with ThreadPoolExecutor(4) as pool:
+        known = [f for f in pool.map(look, list(each.values())[-8:]) if f]
+    if known:
+        info["formats"] = known
+    return info
+
+
+def rate_of(v):
+    try:
+        n, d = map(int, v["avg_frame_rate"].split("/"))
+        return round(n / d, 3)
+    except (KeyError, ValueError, ZeroDivisionError):
+        return None
+
+
 def opened(y, url, t):
     """One clip, whatever kind of link led to it."""
     if A.is_link(url):
@@ -234,7 +287,7 @@ def opened(y, url, t):
         if not got:
             raise UserError("apple", "อ่านลิงก์ Apple Music นี้ไม่ได้ ใช้ลิงก์ของเพลง อัลบั้ม หรือเพลย์ลิสต์")
         return find_song(y, got)
-    info = y.extract_info(url, download=False)
+    info = learn(y, y.extract_info(url, download=False))
     if t:
         info = {**A.dress(info, t), "_apple": {**t, "sure": True, "found": info.get("title") or "", "by": info.get("channel") or info.get("uploader") or ""}}
     return info
@@ -286,7 +339,8 @@ def probe(ytdlp, req):
     r["apple"] = apple
     r["_info"] = {k: v for k, v in info.items() if k not in ("heatmap", "comments", "requested_formats", "requested_downloads")}
     if not r["qualities"] and not r["hasAudio"]:
-        raise UserError("engine", ERRORS[-1][2])
+        code, msg = explain(RuntimeError(" ".join(Log.said)))
+        raise UserError(*((code, msg) if code != "unknown" else ("engine", ERRORS[-1][2])))
     if src:
         r["_src"] = src
     return r

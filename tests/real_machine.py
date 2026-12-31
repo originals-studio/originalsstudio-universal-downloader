@@ -1,5 +1,7 @@
 """On a real Mac or Windows, with the program already installed: opens it the way a person does, makes files, lets it update
-itself from the real address, and takes pictures.   python tests/real_machine.py PICTURES"""
+itself from a place on the same computer, and takes pictures.   python tests/real_machine.py PICTURES
+The pictures also go to the log, small, as text."""
+import base64
 import functools
 import json
 import os
@@ -7,8 +9,10 @@ import platform
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 print = functools.partial(print, flush=True)
@@ -31,11 +35,15 @@ def check(name, ok, more=""):
 def shot(name):
     SHOTS.mkdir(exist_ok=True)
     to = str((SHOTS / f"{name}.png").resolve())
+    small = SHOTS / f"{name}.jpg"
     if WIN:
         subprocess.run(["powershell", "-NoProfile", "-Command", "Add-Type -A System.Windows.Forms,System.Drawing; $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; "
-                        f"$i=New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save('{to}')"])
+                        f"$i=New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save('{to}'); $s=New-Object Drawing.Bitmap $i,960,([int](960*$i.Height/$i.Width)); $s.Save('{small.resolve()}',[Drawing.Imaging.ImageFormat]::Jpeg)"])
     else:
         subprocess.run(["screencapture", "-x", to])
+        subprocess.run(["sips", "-Z", "960", "-s", "format", "jpeg", "-s", "formatOptions", "50", to, "--out", str(small)], capture_output=True)
+    if small.exists():
+        print(f"PICTURE {name} {base64.b64encode(small.read_bytes()).decode()}")
 
 
 def instance():
@@ -78,8 +86,9 @@ def start():
         os.startfile(HOME / "python/Universal Downloader.exe")
     else:
         app = next(p for p in (Path("/Applications/Universal Downloader.app"), Path.home() / "Applications/Universal Downloader.app") if p.exists())
-        subprocess.run(["open", str(app)], check=True)
-    until("it opens", lambda: api("state")["native"], 120)
+        subprocess.run(["open", "--env", "OL_UPDATE_URL=" + os.environ["OL_UPDATE_URL"], str(app)], check=True)
+    # asked in a way that does not touch what the page itself does
+    until("it opens", lambda: api("ping")["pages"], 120)
     print(f"open after {time.time() - t:.1f} s")
 
 
@@ -99,7 +108,19 @@ def made(ids):
     return jobs
 
 
+class Quiet(SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+
 print(platform.platform(), platform.machine())
+place = SHOTS.resolve().parent / "place"
+place.mkdir(exist_ok=True)
+subprocess.run([sys.executable, "build/publish.py", str(place), "ลองอัปเดต"], check=True,
+               env={**os.environ, "PYTHONUTF8": "1", "PY": str(HOME / ("python/python.exe" if WIN else "venv/bin/python"))})
+srv = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(place)))
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+os.environ["OL_UPDATE_URL"] = f"http://127.0.0.1:{srv.server_port}/latest.json"
 start()
 time.sleep(8)
 s = api("state")
@@ -123,7 +144,7 @@ shot("2-files")
 y = api("probe", {"url": "https://www.youtube.com/watch?v=jNQXAC9IVRw"})  # YouTube often turns such computers away, so this only tells
 print("::notice::YouTube from here:", (y.get("error") or {}).get("msg") or y.get("title"))
 
-# an older version, updating itself from the real address
+# an older version, updating itself
 stop()
 now = re.search(r'"(.+)"', INIT.read_text("utf-8"))[1]
 INIT.write_text(INIT.read_text("utf-8").replace(now, "2.4.9"), "utf-8")
@@ -134,7 +155,7 @@ time.sleep(2)
 shot("3-ready")
 old, t = instance()["token"], time.time()
 check("asks to open again", api("update_restart") == {"ok": True})
-until("opens again", lambda: instance().get("token", old) != old and api("ping"), 120)
+until("opens again", lambda: instance().get("token", old) != old and api("ping")["pages"], 120)
 print(f"open again after {time.time() - t:.1f} s")
 # "now" is written only when the new version's own page has asked for its state
 until("the new version shows its page", lambda: json.loads((DATA / "update.json").read_text("utf-8")).get("now") == now, 90)

@@ -43,3 +43,4 @@ T="-f lavfi -i testsrc2=s=1920x1080:r=25:d=6"
 cat > subs.json3 <<'J'
 {"events":[{"tStartMs":0,"dDurationMs":12000},{"tStartMs":1000,"dDurationMs":4000,"segs":[{"utf8":"สวัสดี"},{"utf8":"ครับ"}]},{"tStartMs":3000,"dDurationMs":2000,"segs":[{"utf8":"\n"}]},{"tStartMs":4000,"dDurationMs":3000,"segs":[{"utf8":"บรรทัดสอง"}]}]}
 J
+[ -f plain.mp4 ] || ffmpeg $q -i v720.mp4 -i a.m4a -map 0:v -map 1:a -c copy -shortest plain.mp4

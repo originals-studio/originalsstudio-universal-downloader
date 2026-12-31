@@ -38,10 +38,10 @@ def main(folder, *notes):
             if p.is_file() and not SKIP & set(p.parts):
                 z.write(p, p.relative_to(ROOT / "app").as_posix())
     # it has to start from the very files that go out
-    with tempfile.TemporaryDirectory() as t:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
         with zipfile.ZipFile(pack) as z:
             z.extractall(f"{t}/app")
-        r = subprocess.run([os.environ.get("PY", sys.executable), "-m", "loader"], cwd=f"{t}/app", capture_output=True, text=True, timeout=120,
+        r = subprocess.run([os.environ.get("PY", sys.executable), "-m", "loader"], cwd=f"{t}/app", capture_output=True, encoding="utf-8", errors="replace", timeout=120,
                            env={**os.environ, "OL_CHECK": "1", "OL_HOME": f"{t}/home", "PYTHONPATH": f"{t}/app"})
     if f"starts {v}" not in r.stdout:
         pack.unlink()

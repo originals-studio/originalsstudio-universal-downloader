@@ -414,7 +414,7 @@ class App:
             self.bus.send("frame", now)
 
     def api_ping(self):
-        return {"ok": True}
+        return {"ok": True, "pages": len(self.bus.subs)}
 
 
 def make_server(app, port=0):
