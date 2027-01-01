@@ -69,7 +69,7 @@ class Settings(JsonFile):
             self.value = {}
         if "tuned" not in self.value and self.value.get("encoder") == "cpu":  # that was the default before "auto" existed
             del self.value["encoder"]
-        self.value = {**DEFAULTS, **{k: v for k, v in self.value.items() if k in DEFAULTS}}
+        self.value = {**DEFAULTS, **{k: v for k, v in self.value.items() if k in DEFAULTS and isinstance(v, type(DEFAULTS[k]))}}
 
     def __getitem__(self, k):
         return self.value[k]

@@ -187,7 +187,14 @@ def main():
     if "--newest" in sys.argv:
         return selfupdate.newest()
     selfupdate.wait_for_the_last()
-    if already_open():
+    from .osutil import alone
+    for _ in range(100):  # the icon pressed twice: the first one may still be opening
+        if only := alone():
+            break
+        if already_open():
+            return
+        time.sleep(0.2)
+    if only and already_open():  # one from before there was a lock
         return
     if selfupdate.at_start():
         return selfupdate.start_again()

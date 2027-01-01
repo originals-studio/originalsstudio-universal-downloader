@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -42,30 +43,31 @@ class UserError(Exception):
 
 # ---------------------------------------------------------------- errors
 
+# what is wrong, and after the line break what to do about it
 ERRORS = [
-    (r"not a bot|confirm you.re not", "bot", "YouTube ขอให้ยืนยันว่าไม่ใช่บอท เลือกเบราว์เซอร์ที่ล็อกอิน YouTube ไว้ในตั้งค่า แล้วลองใหม่"),
-    (r"confirm your age|age.restricted|inappropriate for some", "age", "คลิปนี้จำกัดอายุ เลือกเบราว์เซอร์ที่ล็อกอิน YouTube ไว้ในตั้งค่า แล้วลองใหม่"),
-    (r"members.only|join this channel|available to this channel's members", "members", "คลิปนี้เฉพาะสมาชิกช่อง ต้องเลือกเบราว์เซอร์ที่ล็อกอินบัญชีสมาชิกในตั้งค่า"),
-    (r"private video|video is private", "private", "คลิปนี้ตั้งเป็นส่วนตัว ถ้าบัญชีของคุณเปิดดูได้ ให้เลือกเบราว์เซอร์นั้นในตั้งค่า"),
-    (r"could not copy .*cookie|failed to decrypt|unable to get key for cookie|could not find .*cookies|database is locked|cookies? database", "cookies", "อ่านข้อมูลล็อกอินจากเบราว์เซอร์นี้ไม่ได้ ปิดเบราว์เซอร์แล้วลองใหม่ หรือเปลี่ยนเป็น Firefox ในตั้งค่า"),
+    (r"not a bot|confirm you.re not", "bot", "YouTube ขอให้ยืนยันว่าไม่ใช่บอท\nเลือกเบราว์เซอร์ที่ล็อกอิน YouTube ไว้ในตั้งค่า แล้วลองใหม่"),
+    (r"confirm your age|age.restricted|inappropriate for some", "age", "คลิปนี้จำกัดอายุ\nเลือกเบราว์เซอร์ที่ล็อกอิน YouTube ไว้ในตั้งค่า แล้วลองใหม่"),
+    (r"members.only|join this channel|available to this channel's members", "members", "คลิปนี้เฉพาะสมาชิกช่อง\nต้องเลือกเบราว์เซอร์ที่ล็อกอินบัญชีสมาชิกในตั้งค่า"),
+    (r"private video|video is private", "private", "คลิปนี้ตั้งเป็นส่วนตัว\nถ้าบัญชีของคุณเปิดดูได้ ให้เลือกเบราว์เซอร์นั้นในตั้งค่า"),
+    (r"could not copy .*cookie|failed to decrypt|unable to get key for cookie|could not find .*cookies|database is locked|cookies? database", "cookies", "อ่านข้อมูลล็อกอินจากเบราว์เซอร์นี้ไม่ได้\nปิดเบราว์เซอร์แล้วลองใหม่ หรือเปลี่ยนเป็น Firefox ในตั้งค่า"),
     (r"available in your country|geo.?restrict|not made this video available", "geo", "เจ้าของคลิปไม่เปิดให้ดูในประเทศนี้"),
-    (r"live event will begin|premieres in|is_upcoming|has not started", "upcoming", "คลิปยังไม่เริ่มฉาย กลับมาโหลดหลังฉายแล้ว"),
-    (r"video unavailable|has been removed|no longer available|account .*terminated|does not exist|http error 4(04|10)|not found", "gone", "ไม่พบคลิปนี้ อาจถูกลบไปแล้ว ลองเปิดลิงก์ในเบราว์เซอร์เพื่อเช็ก"),
+    (r"live event will begin|premieres in|is_upcoming|has not started", "upcoming", "คลิปยังไม่เริ่มฉาย\nกลับมาโหลดหลังฉายแล้ว"),
+    (r"video unavailable|has been removed|no longer available|account .*terminated|does not exist|http error 4(04|10)|not found", "gone", "ไม่พบคลิปนี้\nอาจถูกลบไปแล้ว ลองเปิดลิงก์ในเบราว์เซอร์เพื่อเช็ก"),
     (r"drm", "drm", "ไฟล์นี้มีการป้องกันลิขสิทธิ์ (DRM) โหลดไม่ได้"),
-    (r"no space left|errno 28|not enough space|disk full", "disk", "พื้นที่ดิสก์ไม่พอ ลบไฟล์หรือเปลี่ยนโฟลเดอร์ปลายทาง แล้วกดลองใหม่"),
-    (r"permission denied|errno 13|access is denied|read-only file system|operation not permitted", "perm", "เขียนไฟล์ลงโฟลเดอร์ปลายทางไม่ได้ เลือกโฟลเดอร์อื่น แล้วกดลองใหม่"),
+    (r"no space left|errno 28|not enough space|disk full", "disk", "พื้นที่ดิสก์ไม่พอ\nลบไฟล์หรือเปลี่ยนโฟลเดอร์ปลายทาง แล้วกดลองใหม่"),
+    (r"permission denied|errno 13|access is denied|read-only file system|operation not permitted", "perm", "เขียนไฟล์ลงโฟลเดอร์ปลายทางไม่ได้\nเลือกโฟลเดอร์อื่น แล้วกดลองใหม่"),
     (r"unsupported url|is not a valid url", "url", "ลิงก์นี้ไม่มีวิดีโอที่โหลดได้"),
-    (r"http error 429|too many requests|rate.?limit", "rate", "โหลดถี่เกินไป เว็บนี้พักการเชื่อมต่อชั่วคราว รอสัก 10-30 นาทีแล้วลองใหม่"),
-    (r"http error 403|forbidden", "blocked", "เว็บนี้ปฏิเสธการเชื่อมต่อ กด “อัปเดต Engine” ในตั้งค่า แล้วลองใหม่"),
-    (r"getaddrinfo|name resolution|timed out|timeout|connection (reset|refused|aborted)|network is unreachable|remote end closed|incompleteread|ssl|tunnel|http error 5\d\d|unable to download (webpage|api page)", "network", "เน็ตหลุดหรือช้าเกินไป เช็กอินเทอร์เน็ตแล้วกดลองใหม่ จะโหลดต่อจากเดิม"),
-    (r"unable to extract|failed to extract|nsig|signature|player|requested format is not available|no video formats", "engine", "อ่านข้อมูลจากเว็บนี้ไม่ได้ เว็บอาจเปลี่ยนระบบ กด “อัปเดต Engine” ในตั้งค่า แล้วลองใหม่"),
+    (r"http error 429|too many requests|rate.?limit", "rate", "โหลดถี่เกินไป\nเว็บนี้พักการเชื่อมต่อชั่วคราว รอสัก 10-30 นาทีแล้วลองใหม่"),
+    (r"http error 403|forbidden", "blocked", "เว็บนี้ปฏิเสธการเชื่อมต่อ\nกด “อัปเดต Engine” ในตั้งค่า แล้วลองใหม่"),
+    (r"getaddrinfo|name resolution|timed out|timeout|connection (reset|refused|aborted)|network is unreachable|remote end closed|incompleteread|ssl|tunnel|http error 5\d\d|unable to download (webpage|api page)", "network", "เน็ตหลุดหรือช้าเกินไป\nเช็กอินเทอร์เน็ตแล้วกดลองใหม่ จะโหลดต่อจากเดิม"),
+    (r"unable to extract|failed to extract|nsig|signature|player|requested format is not available|no video formats", "engine", "อ่านข้อมูลจากเว็บนี้ไม่ได้\nเว็บอาจเปลี่ยนระบบ กด “อัปเดต Engine” ในตั้งค่า แล้วลองใหม่"),
 ]
 
 
 LOCAL_ERRORS = [
     *(x for x in ERRORS if x[1] in ("disk", "perm")),
-    (r"invalid data|moov atom not found|could not find codec|error (while )?decoding|no such file|invalid argument", "unread", "อ่านไฟล์นี้ไม่ได้ ไฟล์อาจเสีย หรือเป็นแบบที่โปรแกรมยังไม่รู้จัก"),
-    (r"", "local", "แปลงไม่สำเร็จ กดลองใหม่ ถ้ายังไม่ได้ให้เปิดบันทึกปัญหาในตั้งค่า"),
+    (r"invalid data|moov atom not found|could not find codec|error (while )?decoding|no such file|invalid argument", "unread", "อ่านไฟล์นี้ไม่ได้\nไฟล์อาจเสีย หรือเป็นแบบที่โปรแกรมยังไม่รู้จัก"),
+    (r"", "local", "แปลงไม่สำเร็จ\nกดลองใหม่ ถ้ายังไม่ได้ให้เปิดบันทึกปัญหาในตั้งค่า"),
 ]
 
 
@@ -76,7 +78,7 @@ def explain(e: BaseException, known=ERRORS):
     for rx, code, msg in known:
         if re.search(rx, text, re.I):
             return code, msg
-    return "unknown", "โหลดไม่สำเร็จ กดลองใหม่ ถ้ายังไม่ได้ให้เปิดบันทึกปัญหาในตั้งค่า"
+    return "unknown", "โหลดไม่สำเร็จ\nกดลองใหม่ ถ้ายังไม่ได้ให้เปิดบันทึกปัญหาในตั้งค่า"
 
 
 # ---------------------------------------------------------------- yt-dlp setup
@@ -215,16 +217,16 @@ def summarize(info):
 def check_live(info):
     s = info.get("live_status")
     if s == "is_live" or (s is None and info.get("is_live")):
-        raise UserError("live", "ไลฟ์ยังไม่จบ โหลดได้หลังไลฟ์จบแล้ว")
+        raise UserError("live", "ไลฟ์ยังไม่จบ\nโหลดได้หลังไลฟ์จบแล้ว")
     if s == "is_upcoming":
-        raise UserError("upcoming", "คลิปยังไม่เริ่มฉาย กลับมาโหลดหลังฉายแล้ว")
+        raise UserError("upcoming", "คลิปยังไม่เริ่มฉาย\nกลับมาโหลดหลังฉายแล้ว")
 
 
 def find_song(y, t):
     """The recording an Apple Music song points at, dressed in the song's own names and cover."""
     info, sure = A.match(y, t)
     if not info:
-        raise UserError("nomatch", f"หาเพลง {t['name']} ของ {t['artist']} บน YouTube ไม่เจอ ลองพิมพ์ชื่อเพลงในช่องด้านบนเพื่อค้นหาเอง")
+        raise UserError("nomatch", f"หาเพลง {t['name']} ของ {t['artist']} บน YouTube ไม่เจอ\nลองพิมพ์ชื่อเพลงในช่องด้านบนเพื่อค้นหาเอง")
     check_live(info)
     return {**A.dress(info, t), "_apple": {**t, "sure": sure, "found": info.get("title") or "", "by": info.get("channel") or info.get("uploader") or ""}}
 
@@ -284,7 +286,7 @@ def opened(y, url, t):
     if A.is_link(url):
         got = t or (A.read(y, url) or {}).get("song")
         if not got:
-            raise UserError("apple", "อ่านลิงก์ Apple Music นี้ไม่ได้ ใช้ลิงก์ของเพลง อัลบั้ม หรือเพลย์ลิสต์")
+            raise UserError("apple", "อ่านลิงก์ Apple Music นี้ไม่ได้\nใช้ลิงก์ของเพลง อัลบั้ม หรือเพลย์ลิสต์")
         return find_song(y, got)
     info = learn(y, y.extract_info(url, download=False))
     if t:
@@ -297,7 +299,7 @@ def apple_list(ytdlp, req):
     with ytdlp.YoutubeDL(base_opts(req["cfg"])) as y:
         r = A.read(y, req["url"])
     if not r:
-        raise UserError("apple", "อ่านลิงก์ Apple Music นี้ไม่ได้ ใช้ลิงก์ของเพลง อัลบั้ม หรือเพลย์ลิสต์")
+        raise UserError("apple", "อ่านลิงก์ Apple Music นี้ไม่ได้\nใช้ลิงก์ของเพลง อัลบั้ม หรือเพลย์ลิสต์")
     if "song" in r:
         req["apple"] = r["song"]
         return None
@@ -511,14 +513,33 @@ def stream(info, kind):
     return None
 
 
+STALL = 180  # seconds
+
+
 def run_ffmpeg(args, total, on_pct, cwd=None):
     cmd = [tool("ffmpeg"), "-hide_banner", "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats", *map(str, args)]
     shown = ["(headers)" if i and args[i - 1] == "-headers" else str(x) for i, x in enumerate(args)]  # a login never goes into the log
     sys.stderr.write("ffmpeg " + " ".join(shown) + "\n")
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                          encoding="utf-8", errors="replace", cwd=cwd, **NO_WINDOW)
-    tail, last, speed = [], 0, ""
+    tail, last, speed, beat, over = [], 0, "", [time.time()], threading.Event()
+
+    def watch():  # a graphics driver that hangs would otherwise hold its place in the queue for ever
+        grown = None
+        while not over.wait(min(5, STALL / 4)):
+            try:
+                x = os.stat(args[-1])
+                now = (x.st_size, x.st_mtime)
+            except (OSError, ValueError):
+                now = None
+            if now != grown:  # moving the index to the front of a large file says nothing for minutes, but it writes
+                grown, beat[0] = now, time.time()
+            if time.time() - beat[0] > STALL:
+                tail.append("stopped: nothing happened any more")
+                return p.kill()
+    threading.Thread(target=watch, daemon=True).start()
     for line in p.stdout:
+        beat[0] = time.time()
         k, _, v = line.strip().partition("=")
         if k in ("out_time_us", "out_time_ms"):
             if v.lstrip("-").isdigit() and total and time.time() - last > 0.25:
@@ -529,7 +550,9 @@ def run_ffmpeg(args, total, on_pct, cwd=None):
         elif not re.fullmatch(r"[a-z_0-9]+", k):
             tail.append(line.rstrip())
             sys.stderr.write(line)
-    if p.wait():
+    bad = p.wait()
+    over.set()
+    if bad:
         raise RuntimeError("ffmpeg: " + " | ".join(tail[-6:]))
 
 
@@ -581,9 +604,12 @@ def hw_encoder(codec):
         _hw[codec] = ""
         for maker in (["videotoolbox"] if sys.platform == "darwin" else ["nvenc", "qsv", "amf"]):
             enc = f"{codec}_{maker}"
-            r = subprocess.run([tool("ffmpeg"), "-v", "error", "-nostdin", "-f", "lavfi", "-i", "color=s=640x360:d=0.2",
-                                "-pix_fmt", "yuv420p", "-c:v", enc, "-f", "null", "-"], capture_output=True, **NO_WINDOW)
-            if r.returncode == 0:
+            try:
+                works = subprocess.run([tool("ffmpeg"), "-v", "error", "-nostdin", "-f", "lavfi", "-i", "color=s=640x360:d=0.2",
+                                        "-pix_fmt", "yuv420p", "-c:v", enc, "-f", "null", "-"], capture_output=True, timeout=30, **NO_WINDOW).returncode == 0
+            except subprocess.TimeoutExpired:  # a driver that hangs is as good as none
+                works = False
+            if works:
                 _hw[codec] = enc
                 break
         try:
@@ -1216,7 +1242,7 @@ def download(ytdlp, req):
     folder, tmp = Path(req["folder"]), Path(req["tmp"])
     tmp.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(tmp).free < 300 * 1024 * 1024:
-        raise UserError("disk", "พื้นที่ดิสก์เหลือไม่ถึง 300 MB ลบไฟล์หรือเปลี่ยนโฟลเดอร์ปลายทาง แล้วกดลองใหม่")
+        raise UserError("disk", "พื้นที่ดิสก์เหลือไม่ถึง 300 MB\nลบไฟล์หรือเปลี่ยนโฟลเดอร์ปลายทาง แล้วกดลองใหม่")
     files, warnings = [], []
     emit(ev="stage", stage="prepare")
 
@@ -1323,6 +1349,10 @@ def download(ytdlp, req):
         split = bool(spec.get("split")) and len(chapters) > 1 and not section
         gpu = {"gpu": True, "auto": "auto"}.get(cfg.get("encoder"), False)
         ext = fmt["ext"]
+        need = sum(f.get("filesize") or f.get("filesize_approx") or 0 for f in F.pick(info.get("formats") or [], spec)) * (1 if section else 2)  # what comes in, and the file made of it
+        free, kept = shutil.disk_usage(tmp).free, sum(p.stat().st_size for p in tmp.iterdir() if p.is_file())
+        if need > free + kept:
+            raise UserError("disk", f"พื้นที่ดิสก์ไม่พอ\nต้องใช้ราว {need / 1e9:.1f} GB เหลืออยู่ {free / 1e9:.1f} GB ลบไฟล์หรือเปลี่ยนโฟลเดอร์ปลายทาง แล้วกดลองใหม่")
         aside = ThreadPoolExecutor(1)
         cover = aside.submit(get_cover, y, info, tmp, True) if spec["format"] in ("mp3", "m4a", "alac", "flac", "orig") else None
         out = tmp / f"out.{ext}"
@@ -1467,8 +1497,22 @@ def download(ytdlp, req):
 
 # ---------------------------------------------------------------- main
 
+def follow():
+    """The program is gone without a word, killed or crashed: its work goes with it. (Windows does this by itself, see osutil.tie.)"""
+    parent = os.getppid()
+    while os.getppid() == parent:
+        time.sleep(1)
+    try:
+        if os.getpgrp() == os.getpid():
+            os.killpg(0, signal.SIGKILL)  # FFmpeg too
+    finally:
+        os._exit(1)
+
+
 def main():
     global _out
+    if os.name != "nt":
+        threading.Thread(target=follow, daemon=True).start()
     _out = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)  # stray prints must not corrupt the message stream
     sys.stdout = sys.stderr

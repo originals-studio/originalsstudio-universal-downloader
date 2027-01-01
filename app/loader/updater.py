@@ -4,8 +4,8 @@ import subprocess
 import threading
 import time
 
-from .osutil import POPEN
-from .paths import DATA, HOME, LOG, python, tool
+from .osutil import POPEN, jot
+from .paths import DATA, HOME, python, tool
 
 STAMP = DATA / "engine.json"
 PKG = "yt-dlp[default,deno,curl-cffi]"
@@ -30,12 +30,14 @@ class Updater:
         uv = tool("uv")
         r = subprocess.run([uv, "pip", "install", "--python", python(), "--upgrade", *pkgs], capture_output=True,
                            encoding="utf-8", errors="replace", timeout=limit, **POPEN)
-        with open(LOG, "a", encoding="utf-8") as f:
-            f.write(f"\n[update] {' '.join(pkgs)} -> {r.returncode}\n{r.stderr[-2000:]}\n")
+        jot(f"[update] {' '.join(pkgs)} -> {r.returncode}\n{r.stderr[-2000:]}")
         return r.returncode == 0
 
     def _publish(self):
-        STAMP.write_text(json.dumps({k: self.state[k] for k in ("version", "checked")}), "utf-8")
+        try:
+            STAMP.write_text(json.dumps({k: self.state[k] for k in ("version", "checked")}), "utf-8")
+        except OSError as e:  # only means it is looked up again next time
+            jot(f"[update] {e!r}")
         self.bus.send("engine", self.state)
 
     def run(self):
@@ -64,8 +66,8 @@ class Updater:
             return False
         finally:
             self.state["busy"] = False
+            self.lock.release()  # first of all: downloads wait for it
             self._publish()
-            self.lock.release()
             self.pool.warm()
 
     def ensure_ffmpeg(self):
@@ -89,8 +91,7 @@ class Updater:
                 self.state["ffmpeg"] = True
             except Exception as e:
                 self.state["error"] = "ติดตั้ง FFmpeg ไม่สำเร็จ เช็กอินเทอร์เน็ต แล้วโปรแกรมจะลองใหม่เอง"
-                with open(LOG, "a", encoding="utf-8") as f:
-                    f.write(f"\n[ffmpeg] {e!r}\n")
+                jot(f"[ffmpeg] {e!r}")
             self.bus.send("engine", self.state)
 
     def daily(self, idle):

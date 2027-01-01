@@ -62,8 +62,7 @@ class App:
                 "jobs": self.jobs.jobs, "engine": self.updater.state, "self": self.program.state, "separator": separate.about(), "native": bool(self.window), "frame": frame.state(self.window)}
 
     def api_oops(self, what=""):
-        with open(LOG, "a", encoding="utf-8") as f:
-            f.write(f"\n[page] {str(what)[:900]}\n")
+        osutil.jot(f"[page] {str(what)[:900]}")
 
     def _ask(self, req, limit, light=False, on=None):
         """One question to a fresh worker. on() gets every line of the answer as it comes."""
@@ -325,8 +324,7 @@ class App:
             from . import drag
             drag.start(self.window, paths)
         except Exception as e:
-            with open(LOG, "a", encoding="utf-8") as f:
-                f.write(f"\n[drag] {e!r}\n")
+            osutil.jot(f"[drag] {e!r}")
             return {"ok": False}
         return {"ok": True}
 
@@ -520,7 +518,7 @@ def make_server(app, port=0):
             try:
                 self.wfile.write(b"retry: 1000\n\n")
                 self.wfile.flush()
-                while True:
+                while not getattr(q, "late", False):  # a page that fell far behind comes back and reads everything anew
                     try:
                         msg = "data: " + q.get(timeout=10) + "\n\n"
                     except queue.Empty:
@@ -548,8 +546,7 @@ def make_server(app, port=0):
                 self._send(200, json.dumps({"error": {"code": "os", "msg": "ทำรายการไม่สำเร็จ ตรวจสิทธิ์และโฟลเดอร์ปลายทาง", "detail": str(e)}},
                                            ensure_ascii=False).encode())
             except Exception as e:
-                with open(LOG, "a", encoding="utf-8") as f:
-                    f.write(f"\n[api] {self.path}: {e!r}\n")
+                osutil.jot(f"[api] {self.path}: {e!r}")
                 self._send(200, json.dumps({"error": {"code": "app", "msg": "ทำรายการไม่สำเร็จ ลองอีกครั้ง", "detail": repr(e)}},
                                            ensure_ascii=False).encode())
 

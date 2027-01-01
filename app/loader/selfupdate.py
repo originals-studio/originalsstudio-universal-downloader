@@ -19,8 +19,8 @@ from pathlib import Path
 from urllib.parse import urljoin
 
 from . import __version__
-from .osutil import POPEN
-from .paths import APP_DIR, DATA, HOME, LOG, MAC, WIN, python, tool
+from .osutil import POPEN, jot
+from .paths import APP_DIR, DATA, HOME, MAC, WIN, python, tool
 from .store import JsonFile
 
 SOURCE = "https://raw.githubusercontent.com/originals-studio/originalsstudio-universal-downloader/main/updates/latest.json"
@@ -31,8 +31,7 @@ STARTS, FAILS, MOST = 3, 3, 300_000_000
 
 
 def note(text):
-    with open(LOG, "a", encoding="utf-8") as f:
-        f.write(f"\n[program] {text}\n")
+    jot(f"[program] {text}")
 
 
 def source():

@@ -368,8 +368,11 @@ function drawStage() {
 function screen(ar, ...kids) { const s = h("div.screen", {}, kids); s.style.setProperty("--ar", ar); return s; }
 function failBox(t) {
   const again = async () => { const mine = tray, p = probe(t, false, true); drawStage(); await p; if (tray === mine) soon(); };
-  return h("div.begin.fail", { role: "alert" }, icon("warn"), h("h1", {}, t.error.msg), t.error.detail && h("p", {}, t.error.detail.replace(/^ERROR:\s*/, "").slice(0, 160)),
-    h("div", {}, h("button.main", { onclick: again }, "ลองใหม่"), LOGIN.includes(t.error.code) && h("button.soft", { onclick: () => openSettings("account") }, "เลือกเบราว์เซอร์ที่ล็อกอินไว้"), h("button.soft", { onclick: () => clearTray() }, "เอาลิงก์ออก")));
+  const [why, todo] = t.error.msg.split("\n"), code = t.error.code;
+  /* what would help stands first: asking again changes nothing while the site wants a login, or the engine is behind */
+  const cure = LOGIN.includes(code) ? ["เลือกเบราว์เซอร์ที่ล็อกอินไว้", () => openSettings("account")] : ["blocked", "engine"].includes(code) ? ["อัปเดต Engine แล้วลองใหม่", async () => { await updateEngine(); again(); }] : null;
+  return h("div.begin.fail", { role: "alert" }, icon("warn"), h("h1", {}, why), todo && h("p.todo", {}, todo), t.error.detail && h("p", {}, t.error.detail.replace(/^ERROR:\s*/, "").slice(0, 160)),
+    h("div", {}, cure && h("button.main", { onclick: cure[1] }, cure[0]), h(cure ? "button.soft" : "button.main", { onclick: again }, "ลองใหม่"), h("button.soft", { onclick: () => clearTray() }, "เอาลิงก์ออก")));
 }
 const LOGIN = ["bot", "age", "members", "private", "cookies"];
 function clearTray(quiet) { found = null; held = null; tray = []; trim = null; cued = null; song = {}; hush(); playing = false; $("links").value = ""; if (!quiet) show(); }
@@ -1036,7 +1039,7 @@ function dayOf(j) { const today = new Date().toDateString(), key = j.finished + 
 /** Rows under the day they arrived, what needs attention first. */
 function sorted(rows) {
   const out = [], seen = new Set(), day = (j) => LIVE.includes(j.status) || j.status === "paused" ? "กำลังทำ" : j.status === "error" ? "ไม่สำเร็จ" : dayOf(j);
-  for (const j of rows) { const d = day(j); if (!seen.has(d)) { seen.add(d); if (!heads.has(d)) heads.set(d, h("h2.day", {}, d)); out.push(heads.get(d)); } out.push(cards.get(j.id).el); }
+  for (const j of rows) { const d = day(j); if (!seen.has(d)) { seen.add(d); if (!heads.has(d)) heads.set(d, h("div.day", { role: "row" }, h("span", { role: "rowheader" }, d))); out.push(heads.get(d)); } out.push(cards.get(j.id).el); }
   for (const [d, el] of heads) if (!seen.has(d)) { el.remove(); heads.delete(d); }
   return out;
 }
@@ -1044,7 +1047,7 @@ function drawList() {
   if (document.body.dataset.view !== viewNow()) return show();
   const home = viewNow() === "home"; if (home && nav !== "all" && nav !== "queue" && nav !== "done" && !S.jobs.some(part(nav))) nav = "all";
   const rank = (j) => ["running", "queued", "paused", "error"].indexOf(j.status), q = S.jobs.filter(isQ).sort((a, b) => rank(a) - rank(b)), done = S.jobs.filter((j) => j.status === "done").sort((a, b) => (b.finished || 0) - (a.finished || 0));
-  $("downs").hidden = !home && !S.jobs.length;
+  $("downs").hidden = !home && !S.jobs.length; $("downs").setAttribute("role", home ? "main" : "region");
   let rows = [...q, ...done]; if (home) rows = rows.filter(part(nav)); const total = rows.length;
   if (home && query) rows = rows.filter((j) => { const text = [j.title, j.channel, j.project, j.spec.format, label(j.spec.format), ...j.files.map((f) => f.key)].join(" ").toLowerCase(); return query.split(/\s+/).every((w) => text.includes(w)); });
   $("hits").textContent = home && query ? `พบ ${rows.length} ไฟล์` : ""; const hidden = home ? Math.max(0, rows.length - 400 - more) : 0; rows = rows.slice(0, home ? 400 + more : 8);
@@ -1052,10 +1055,10 @@ function drawList() {
   for (const [id, c] of cards) if (!keep.has(id)) { c.el.remove(); cards.delete(id); }
   if (!keep.has(cur)) cur = null;
   list.querySelector(".none")?.remove(); list.querySelector(".further")?.remove();
-  if (!rows.length && home) list.append(h("p.none", {}, !S.jobs.length ? "ไฟล์ที่โหลดและแปลงจะมาอยู่ที่นี่" : query ? findLinks($("search").value).length ? "นี่คือลิงก์ กด Enter เพื่อโหลด" : `ไม่พบ “${$("search").value.trim()}” ลองพิมพ์แค่บางคำ` : nav === "queue" ? "ไม่มีไฟล์ที่กำลังทำ" : "ยังไม่มีไฟล์ที่เสร็จ"));
+  if (!rows.length && home) list.append(h("div.none", { role: "row" }, h("span", { role: "gridcell" }, !S.jobs.length ? "ไฟล์ที่โหลดและแปลงจะมาอยู่ที่นี่" : query ? findLinks($("search").value).length ? "นี่คือลิงก์ กด Enter เพื่อโหลด" : `ไม่พบ “${$("search").value.trim()}” ลองพิมพ์แค่บางคำ` : nav === "queue" ? "ไม่มีไฟล์ที่กำลังทำ" : "ยังไม่มีไฟล์ที่เสร็จ")));
   rows.forEach(drawCard); if (!home) { heads.forEach((el) => el.remove()); heads.clear(); }
   (home ? sorted(rows) : rows.map((j) => cards.get(j.id).el)).forEach((el, i) => { if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null); });
-  if (hidden) list.append(h("div.further", {}, h("button.soft", { onclick: () => { more += 400; drawList(); } }, `ดูเพิ่มอีก ${hidden} ไฟล์`)));
+  if (hidden) list.append(h("div.further", { role: "row" }, h("button.soft", { role: "gridcell", onclick: () => { more += 400; drawList(); } }, `ดูเพิ่มอีก ${hidden} ไฟล์`)));
   if (home) drawHead(total, q, done); drawNav();
   if (home || !tray.some((t) => t.loading)) light(home ? "" : face());  // among many files no single one sets the colour
 }
@@ -1085,7 +1088,8 @@ const openFile = (j) => j.status === "done" && run("open", { path: j.files[0].pa
 const goOn = (j) => j.srcs ? "เริ่มแปลงใหม่" : "โหลดต่อ", canTurn = (j) => !["srt", "txt"].includes(j.spec.format);
 const choices = (j) => [j.status === "done" && ["เปิดไฟล์", () => openFile(j)], j.status === "done" && ["เปิดโฟลเดอร์", () => run("reveal", { path: j.files[0].path })], LIVE.includes(j.status) && [j.srcs ? "หยุดไว้" : "พัก", () => act(j, "pause")], ["paused", "error"].includes(j.status) && [j.status === "paused" ? goOn(j) : "ลองใหม่", () => act(j, "retry")], null,
   j.status === "done" && canTurn(j) && ["แปลงไฟล์นี้", () => fromJob(j, true)], j.srcs ? ["แปลงต้นฉบับเป็นแบบอื่น", () => fromJob(j)] : ["โหลดเป็นแบบอื่น", () => take(j.url)], j.status === "done" && [j.srcs ? "แปลงอีกครั้ง" : "โหลดอีกครั้ง", () => act(j, "retry")], !j.srcs && ["คัดลอกลิงก์", async () => { try { lastClip = j.url; await navigator.clipboard.writeText(j.url); toast("คัดลอกลิงก์แล้ว"); } catch { toast("คัดลอกไม่ได้ ลองอีกครั้ง"); } }], null, [LIVE.includes(j.status) || j.status === "paused" ? "ยกเลิก" : "เอาออกจากรายการ", () => drop(j)]];
-function select(id) { cur = id; for (const [k, c] of cards) c.el.setAttribute("aria-selected", String(k === id)); cards.get(id)?.el.scrollIntoView({ block: "nearest" }); }
+function select(id) { cur = id; $("list").setAttribute("aria-activedescendant", id ? "c-" + id : ""); for (const [k, c] of cards) c.el.setAttribute("aria-selected", String(k === id)); cards.get(id)?.el.scrollIntoView({ block: "nearest" }); }
+$("list").onfocus = () => { if (!cur && $("list").matches(":focus-visible")) toList(); };  // coming by keyboard: show where one is
 $("list").onkeydown = (e) => {
   if (e.target !== $("list")) return; const ids = [...$("list").querySelectorAll(".clip")].map((c) => c.dataset.id), at = ids.indexOf(cur), j = S.jobs.find((x) => x.id === cur);
   /* up and down go to the nearest card in the next line, whatever day it stands under */
@@ -1099,7 +1103,7 @@ $("list").onkeydown = (e) => {
 };
 /** What a row says under its name while it is not finished. */
 function doing(j) {
-  if (j.status !== "running") return { queued: j.stage === "retry" ? "รอลองใหม่" : "รอคิว", paused: j.srcs ? "หยุดไว้" : "พักไว้" + (j.pct ? ` ที่ ${Math.floor(j.pct)}%` : "") }[j.status] || "";
+  if (j.status !== "running") return { queued: { retry: "รอลองใหม่", offline: "เน็ตหลุด กลับมาแล้วโหลดต่อเอง" }[j.stage] || "รอคิว", paused: j.srcs ? "หยุดไว้" : "พักไว้" + (j.pct ? ` ที่ ${Math.floor(j.pct)}%` : "") }[j.status] || "";
   return [(STAGE[j.stage] || "เตรียม") + (j.pct ? ` ${Math.floor(j.pct)}%` : ""), ["download", "both"].includes(j.stage) && j.speed && bytes(j.speed) + "/วินาที", j.eta > 1 && "เหลือ " + clock(j.eta)].filter(Boolean).join(" · ");
 }
 function drawCard(j) {
@@ -1114,20 +1118,20 @@ function drawCard(j) {
 function card(j) {
   const st = j.status, main = j.files[0], sec = j.spec.section, size = j.files.reduce((a, f) => a + f.size, 0), code = j.error?.code, now = () => S.jobs.find((x) => x.id === j.id) || j;
   const btn = (n, name, fn) => h("button.icon", { "data-k": n, "aria-label": name, title: name, onclick: (e) => { e.stopPropagation(); fn(e); } }, icon(n)), link = (name, fn) => h("button.link", { onclick: fn }, name);
-  const blank = icon(kindIn(j.srcs ? INTO : FMT, j.spec.format) || "video"), thumb = h("div.thumb", {}, blank, j.thumb && h("img", { src: own(j.thumb), alt: "", loading: "lazy", draggable: "false", referrerpolicy: "no-referrer", onerror: (e) => e.target.remove() }));
+  const blank = icon(kindIn(j.srcs ? INTO : FMT, j.spec.format) || "video"), thumb = h("div.thumb", { role: "gridcell" }, blank, j.thumb && h("img", { src: own(j.thumb), alt: "", loading: "lazy", draggable: "false", referrerpolicy: "no-referrer", onerror: (e) => e.target.remove() }));
   const detail = j.files.length > 1 ? `${j.files.length} ไฟล์` : (main?.spec || []).map((x, i) => (i ? x : x.replace(new RegExp("^" + label(j.spec.format) + " ", "i"), ""))).slice(0, 2).join(" "), tune = [main?.bpm && main.bpm + " BPM", main?.key].filter(Boolean).join(" ");
   const warn = (j.warnings || []).join(" · "), kind = h("b", {}, label(j.spec.format) + (j.spec.stem ? " " + stemName(j.spec.stem) : ""));
-  const sub = st === "error" ? h("div.m.bad", {}, h("span.cut1", { title: j.error.msg }, j.error.msg), LOGIN.includes(code) && link("เลือกเบราว์เซอร์", () => openSettings("account")), ["blocked", "engine"].includes(code) && link("อัปเดต yt-dlp", updateEngine), ["disk", "perm"].includes(code) && link("เปลี่ยนโฟลเดอร์", () => openSettings("files")))
-    : st === "done" ? h("div.m", {}, kind, h("span.cut1", { title: [tune, bytes(size), detail, j.channel, warn].filter(Boolean).join(" · ") }, h("span.size1", {}, tune || bytes(size)), h("span.long", {}, [detail, sec && `ช่วง ${clock(sec[0])}-${clock(sec[1])}`, warn].filter(Boolean).map((x) => " · " + x).join("")))) : h("div.m", {}, kind, h("span.doing.cut1"));
+  const sub = st === "error" ? h("div.m.bad", { role: "gridcell" }, h("span.cut1", { title: j.error.msg }, j.error.msg), h("span.brief", {}, "ไม่สำเร็จ"), LOGIN.includes(code) && link("เลือกเบราว์เซอร์", () => openSettings("account")), ["blocked", "engine"].includes(code) && link("อัปเดต yt-dlp", updateEngine), ["disk", "perm"].includes(code) && link("เปลี่ยนโฟลเดอร์", () => openSettings("files")))
+    : st === "done" ? h("div.m", { role: "gridcell" }, kind, h("span.cut1", { title: [tune, bytes(size), detail, j.channel, warn].filter(Boolean).join(" · ") }, h("span.size1", {}, tune || bytes(size)), h("span.rest1", {}, [detail, sec && `ช่วง ${clock(sec[0])}-${clock(sec[1])}`, warn].filter(Boolean).map((x) => " · " + x).join("")))) : h("div.m", { role: "gridcell" }, kind, h("span.doing.cut1"));
   const more = btn("dots", "เพิ่มเติม", (e) => { select(j.id); under(e, choices(now())); });
   const acts = st === "done" ? [btn("folder", "เปิดโฟลเดอร์", () => run("reveal", { path: main.path })), more] : [LIVE.includes(st) ? btn("pause", j.srcs ? "หยุดไว้" : "พัก", () => act(j, "pause")) : btn(st === "paused" && !j.srcs ? "play" : "retry", st === "paused" ? goOn(j) : "ลองใหม่", () => act(j, "retry")), btn("x", st === "error" ? "เอาออกจากรายการ" : "ยกเลิก", () => drop(now()))];
   const grab = S.native && st === "done" ? (e) => { dragged = false; if (e.button || e.target.closest(".acts")) return; const x = e.clientX, y = e.clientY, off = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", off); };
     const mv = (m) => { if (Math.hypot(m.clientX - x, m.clientY - y) > 7) { off(); dragged = true; api("drag", { id: j.id }).then(() => dispatchEvent(new PointerEvent("pointerup"))); } }; addEventListener("pointermove", mv); addEventListener("pointerup", off); } : null, tip = S.native ? "เปิดไฟล์ หรือลากไปวางในโปรแกรมอื่น" : "เปิดไฟล์";
   if (st === "running" && j.stage === "stems") thumb.append(strands(stemsIn(j.spec.stem)));
-  const face = [...thumb.childNodes], meter = ["running", "paused"].includes(st) && h("div.meter", { role: "progressbar", "aria-label": j.title, "aria-valuemin": "0", "aria-valuemax": "100" }, h("div"));
-  return h("div.clip." + st + (j.spec.stem ? ".parted" : ""), { role: "row", "data-id": j.id, "aria-selected": String(cur === j.id), onpointerdown: grab, onclick: (e) => { if (!e.target.closest("button")) { select(j.id); $("list").focus({ preventScroll: true }); } }, ondblclick: (e) => { if (!e.target.closest("button")) openFile(now()); },
+  const face = [...thumb.childNodes], meter = ["running", "paused"].includes(st) && h("div.at1", { role: "gridcell" }, h("div.meter", { role: "progressbar", "aria-label": j.title, "aria-valuemin": "0", "aria-valuemax": "100" }, h("div")));
+  return h("div.clip." + st + (j.spec.stem ? ".parted" : ""), { role: "row", id: "c-" + j.id, "data-id": j.id, "aria-selected": String(cur === j.id), onpointerdown: grab, onclick: (e) => { if (!e.target.closest("button")) { select(j.id); $("list").focus({ preventScroll: true }); } }, ondblclick: (e) => { if (!e.target.closest("button")) openFile(now()); },
     oncontextmenu: (e) => { e.preventDefault(); select(j.id); menu(e.clientX, e.clientY, choices(now())); } },
-    st === "done" ? h("button.thumb", { "aria-label": tip, title: tip, tabindex: "-1", onclick: (e) => (!dragged || !e.detail) && openFile(now()) }, face, h("span.go1", {}, icon("play"))) : thumb, meter,
+    st === "done" ? h("button.thumb", { role: "gridcell", "aria-label": `${tip} ${j.title}`, title: tip, tabindex: "-1", onclick: (e) => (!dragged || !e.detail) && openFile(now()) }, face, h("span.go1", {}, icon("play"))) : thumb, meter,
     h("div.t.cut1", { role: "gridcell", title: j.title }, j.title), sub, h("div.acts", { role: "gridcell" }, acts));
 }
 

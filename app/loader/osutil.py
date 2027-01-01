@@ -1,12 +1,80 @@
 """The few things that differ between Windows, macOS and Linux."""
 import os
 import signal
+import socket
 import subprocess
 import threading
+import urllib.request
 
-from .paths import MAC, WIN
+from .paths import DATA, LOG, MAC, WIN
 
 POPEN = {"creationflags": 0x08000000} if WIN else {"start_new_session": True}
+
+
+def jot(text):
+    """A line in the log. Never in the way: the disk may be full."""
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(f"\n{text}\n")
+    except OSError:
+        pass
+
+
+def alone():
+    """Holds this person's only running copy. The system lets go of it when the program ends, however it ends. None: another one has it."""
+    f = open(DATA / "lock", "a+b")
+    try:
+        if WIN:
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except OSError:
+        f.close()
+
+
+_job = None
+
+
+def tie(p):
+    """Workers, and what they start, end with this program even when it is killed. (Windows; elsewhere the worker looks after that itself.)"""
+    global _job
+    if not WIN:
+        return p
+    import ctypes
+    from ctypes import wintypes as w
+    k = ctypes.WinDLL("kernel32")
+    k.CreateJobObjectW.restype = w.HANDLE
+    k.CreateJobObjectW.argtypes = [ctypes.c_void_p, w.LPCWSTR]
+    k.SetInformationJobObject.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+    k.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+    if _job is None:
+        class Limits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+            _fields_ = [("times", ctypes.c_int64 * 2), ("flags", w.DWORD), ("sets", ctypes.c_size_t * 2), ("count", w.DWORD), ("affinity", ctypes.c_size_t),
+                        ("classes", w.DWORD * 2), ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
+        _job = k.CreateJobObjectW(None, None) or 0
+        limits = Limits(flags=0x2000)  # kill on close
+        if _job and not k.SetInformationJobObject(_job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            _job = 0
+    if _job:
+        k.AssignProcessToJobObject(_job, int(p._handle))
+    return p
+
+
+def online():
+    """Is there any internet at all? Only a plain no counts: behind a proxy, or when unsure, it is yes."""
+    if urllib.request.getproxies():
+        return True
+    for where in (("1.1.1.1", 443), ("8.8.8.8", 443), ("www.youtube.com", 443)):
+        try:
+            socket.create_connection(where, timeout=3).close()
+            return True
+        except OSError:
+            continue
+    return False
 
 
 def kill_tree(p):

@@ -85,24 +85,40 @@ def tail():
     print("---- log\n" + "\n".join(x for x in text.splitlines() if not re.search(r"POST /api/(ping|state) .* 200", x))[-9000:])
 
 
-def start():
-    (DATA / "instance.json").unlink(missing_ok=True)
-    t = time.time()
+def running(what):
+    """Programs of ours that are open now: the window ("main"), a worker, FFmpeg."""
+    if WIN:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | % { \"$($_.ProcessId) $($_.ExecutablePath) :: $($_.CommandLine)\" }"], capture_output=True, encoding="utf-8", errors="replace").stdout
+        rows = [x for x in out.splitlines() if "UniversalDownloader" in x]
+        return [x[:160] for x in rows if ("Universal Downloader.exe ::" in x if what == "main" else what in x)]
+    out = subprocess.run(["ps", "ax", "-o", "pid,command"], capture_output=True, encoding="utf-8", errors="replace").stdout
+    rows = [x for x in out.splitlines() if "UniversalDownloader" in x and "real_machine" not in x]
+    return [x[:160] for x in rows if (x.rstrip().endswith("-m loader") if what == "main" else what in x)]
+
+
+def launch():
     if WIN:
         os.startfile(HOME / "python/Universal Downloader.exe")
     else:
         app = next(p for p in (Path("/Applications/Universal Downloader.app"), Path.home() / "Applications/Universal Downloader.app") if p.exists())
-        subprocess.run(["open", "--env", "OL_TRACE=1", "--env", "OL_UPDATE_URL=" + os.environ["OL_UPDATE_URL"], str(app)], check=True)
+        subprocess.run(["open", "-n", "--env", "OL_TRACE=1", "--env", "OL_UPDATE_URL=" + os.environ["OL_UPDATE_URL"], str(app)], check=True)
+
+
+def start():
+    (DATA / "instance.json").unlink(missing_ok=True)
+    t = time.time()
+    launch()
     # asked in a way that does not touch what the page itself does
     until("it opens", lambda: api("ping")["pages"], 120)
     print(f"open after {time.time() - t:.1f} s")
 
 
-def stop():
+def stop(alone=False):
+    """alone: only the window's own process, the way a crash ends it."""
     if WIN:
-        subprocess.run(["taskkill", "/F", "/T", "/IM", "Universal Downloader.exe"], capture_output=True)
+        subprocess.run(["taskkill", "/F", *([] if alone else ["/T"]), "/IM", "Universal Downloader.exe"], capture_output=True)
     else:
-        subprocess.run(["pkill", "-f", f"{HOME}/venv/bin/python -m loader"])
+        subprocess.run(["pkill", *(["-9"] if alone else []), "-f", f"{HOME}/venv/bin/python -m loader$" if alone else f"{HOME}/venv/bin/python -m loader"])
     time.sleep(2)
 
 
@@ -152,6 +168,21 @@ if not v.get("error"):
 shot("2-files")
 y = api("probe", {"url": "https://www.youtube.com/watch?v=jNQXAC9IVRw"})  # YouTube often turns such computers away, so this only tells
 print("::notice::YouTube from here:", (y.get("error") or {}).get("msg") or y.get("title"))
+
+# killed in the middle of work, and the icon pressed again and again
+if not v.get("error"):
+    api("convert", {"items": [{"id": f["id"]}] * 60, "spec": {"format": "mp4", "quality": 2160, "shape": "9:16", "fit": "blur"}, "join": True})
+    until("FFmpeg is at work", lambda: running("ffmpeg"), 60)
+    stop(alone=True)
+    time.sleep(3)
+    check("nothing goes on working when the program is killed", not running("ffmpeg") and not running("loader.engine"), running("ffmpeg") + running("loader.engine"))
+    (DATA / "instance.json").unlink(missing_ok=True)
+    for _ in range(4):
+        launch()
+    until("it opens", lambda: api("ping")["pages"], 120)
+    time.sleep(12)
+    check("pressed four times, open once", len(running("main")) == 1, running("main"))
+    check("what was being made waits to go on", any(j["status"] == "paused" for j in api("state")["jobs"]))
 
 # an older version, updating itself
 stop()
