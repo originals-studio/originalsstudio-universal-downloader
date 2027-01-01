@@ -29,8 +29,20 @@ NO_WINDOW = {"creationflags": 0x08000000} if WIN else {}
 
 
 def emit(**kw):
-    _out.write(json.dumps(kw, ensure_ascii=False) + "\n")
-    _out.flush()
+    try:
+        _out.write(json.dumps(kw, ensure_ascii=False) + "\n")
+        _out.flush()
+    except OSError:  # nobody is listening any more: the program is gone
+        leave()
+
+
+def leave():
+    """The end of this worker and of everything it started, FFmpeg too."""
+    try:
+        if os.name != "nt" and os.getpgrp() == os.getpid():
+            os.killpg(0, signal.SIGKILL)
+    finally:
+        os._exit(1)
 
 
 class UserError(Exception):
@@ -1502,11 +1514,7 @@ def follow():
     parent = os.getppid()
     while os.getppid() == parent:
         time.sleep(1)
-    try:
-        if os.getpgrp() == os.getpid():
-            os.killpg(0, signal.SIGKILL)  # FFmpeg too
-    finally:
-        os._exit(1)
+    leave()
 
 
 def main():

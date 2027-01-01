@@ -169,11 +169,12 @@ def test_sleeping_page_does_not_fill_the_memory():
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the system does it there, see osutil.tie")
-def test_work_ends_with_the_program(tmp_path):
+@pytest.mark.parametrize("busy", [False, True])
+def test_work_ends_with_the_program(tmp_path, busy):
     """Killed without a word: neither the worker nor FFmpeg stays behind."""
     code = ("import os,sys,time;sys.path.insert(0,sys.argv[1]);from loader import jobs,engine;"
-            "w=\"import subprocess,sys,threading,time;sys.path.insert(0,%r);from loader import engine;threading.Thread(target=engine.follow).start();"
-            "p=subprocess.Popen(['sleep','60']);print(p.pid,flush=True);time.sleep(60)\" % sys.argv[1];"
+            "w=\"import subprocess,sys,threading,time;sys.path.insert(0,%r);from loader import engine;threading.Thread(target=engine.follow,daemon=True).start();"
+            "p=subprocess.Popen(['sleep','60']);print(p.pid,flush=True);" + ("engine._out=sys.stdout\nwhile 1: engine.emit(ev='progress');time.sleep(.01)" if busy else "time.sleep(60)").replace("\n", "\\n") + "\" % sys.argv[1];"
             "import subprocess;p=subprocess.Popen([sys.executable,'-c',w],stdout=subprocess.PIPE,text=True,**jobs.POPEN);print(p.pid,p.stdout.readline(),flush=True);time.sleep(60)")
     p = subprocess.Popen([sys.executable, "-c", code, str(ROOT / "app")], stdout=subprocess.PIPE, text=True, env={**os.environ, "OL_HOME": str(tmp_path)})
     worker, ffmpeg = map(int, p.stdout.readline().split())
