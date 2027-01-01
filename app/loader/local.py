@@ -423,6 +423,8 @@ def make(req):
         raise E.UserError("gone", "ไม่พบไฟล์ต้นฉบับ อาจถูกย้ายหรือลบ ใส่ไฟล์ใหม่แล้วลองอีกครั้ง")
     if shutil.disk_usage(tmp).free < 300 * 1024 * 1024:
         raise E.UserError("disk", "พื้นที่ดิสก์เหลือไม่ถึง 300 MB ลบไฟล์หรือเปลี่ยนโฟลเดอร์ปลายทาง แล้วกดลองใหม่")
+    from . import separate as S
+    S.early(S.wanted(spec) if fmt["kind"] == "audio" else [], spec.get("best"))
     E.emit(ev="stage", stage="prepare")
     infos = [probe_full(s) for s in srcs]
     if spec.get("lut"):

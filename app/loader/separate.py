@@ -35,9 +35,10 @@ class _Later:
 
 
 np = _Later()
-HERE = DATA / "separator"
+PLACE, FOLDER = DATA / "separator-place.txt", "Universal Downloader - Separator"  # where somebody moved it, and what it is called there
 NET = Path(__file__).with_name("separator")
-STATE = HERE / "state.json"
+STATE = DATA / "separator" / "state.json"
+SPARE = 500 * 1024 ** 2  # left free on the drive
 PYPI = "https://files.pythonhosted.org/packages/"
 # Meta's weights: the same numbers in half precision, and from Meta itself, twice as long, should those ever be gone
 HALF = "https://huggingface.co/arraypress/stems-fission/resolve/259647a2626b0cb7b11578d64ca9b676a3cdb8e0/stems-fission-"
@@ -97,6 +98,19 @@ GB = 1024 ** 3
 
 class NotHere(Exception):
     """This computer cannot do it."""
+
+
+def settle():
+    """Where the big files are: with the program, or on the drive they were moved to because the program's own is full."""
+    global HERE
+    try:
+        to = Path(PLACE.read_text("utf-16").strip())
+    except (OSError, UnicodeError):
+        to = None
+    HERE = to if to and to.name == FOLDER and to.is_dir() else DATA / "separator"
+
+
+settle()
 
 
 def wanted(spec):
@@ -192,6 +206,7 @@ def state():
 
 
 def keep(**kw):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
     t = STATE.with_suffix(".new")
     t.write_text(json.dumps({k: v for k, v in {**state(), **kw}.items() if v is not None}), "utf-8")
     os.replace(t, STATE)
@@ -216,19 +231,114 @@ def rest(net, lib, parts):
     return sum(weight(f) for f in files(net, parts) if not (HERE / f).exists()) + (0 if (HERE / f"{lib}-1").exists() else weight(lib))
 
 
+def room(names):
+    """(how much has to be free to fetch these, how much of that is missing)"""
+    most = kept = 0
+    for name in names:
+        if (HERE / (name if name in WEIGHTS else f"{name}-1")).exists():
+            continue
+        here = sum(f.stat().st_size for f in HERE.glob(f"{name}.part*"))
+        if name in WEIGHTS:
+            sha, size, sources = WEIGHTS[name]
+            most = max(most, kept + weight(name) - here + (0 if sources[0][0][1] == sha else size))  # put together beside its parts
+        else:
+            size = 4 * weight(name)  # unpacked
+            most = max(most, kept + weight(name) + size)
+        kept += size - here
+    if not most:
+        return 0, 0
+    return most + SPARE, max(0, most + SPARE - shutil.disk_usage(HERE if HERE.exists() else HERE.parent).free)
+
+
+def drive():
+    return f"ไดรฟ์ {HERE.drive} " if WIN and HERE.drive[1:] == ":" else "ดิสก์"  # as it stands before the next word
+
+
+def much(n):
+    """As the page writes it."""
+    return f"{n / 1e9:.1f}\u00a0GB" if n >= 1e9 else f"{n / 1e6:.0f}\u00a0MB"
+
+
+def full(need=0):
+    from .engine import UserError
+    free = shutil.disk_usage(HERE if HERE.exists() else HERE.parent).free
+    return UserError("room", f"{drive()}เหลือที่ไม่พอแยกเสียง" + (f"\nต้องว่าง {much(need)} ตอนนี้ว่าง {much(free)}" if need else "\nลบไฟล์ในไดรฟ์นี้ หรือย้ายตัวแยกเสียงไปไดรฟ์อื่น"))
+
+
+def fitting(todo, parts):
+    """What of a plan there is space for. A full drive still gets the small network for the voice."""
+    asks = [room([*files(net, parts), lib]) for net, _, lib in todo]
+    return [x for x, (_, short) in zip(todo, asks) if not short], min(need for need, _ in asks)
+
+
+def early(parts, best=False):
+    """Says that there is no space before the song is fetched, not after."""
+    if not parts or os.environ.get("OL_NET"):
+        return
+    settle()
+    try:
+        fit, need = fitting(plan(parts, best), parts)
+    except NotHere:
+        return
+    if not fit:
+        raise full(need)
+
+
+def move(to):
+    """Takes the big files to another drive. What is there already is not fetched again."""
+    global HERE
+    from .engine import UserError
+    settle()
+
+    def taken():
+        raise UserError("busy", "รอให้แยกเสียงเพลงที่ทำอยู่เสร็จก่อน แล้วค่อยย้าย")
+    with alone(taken):
+        was, home = HERE, DATA / "separator"
+        new = home if os.stat(to).st_dev == os.stat(DATA).st_dev else Path(to) if Path(to).name == FOLDER else Path(to) / FOLDER
+        if new == was:
+            return
+        mine = [*WEIGHTS, *(f"{x}-1" for x in LIBS)]
+        have = [was / n for n in mine if (was / n).exists() and not (new / n).exists()]
+        size = sum(f.stat().st_size for x in have for f in ([x] if x.is_file() else x.rglob("*")) if f.is_file())
+        if shutil.disk_usage(to).free < size + SPARE:
+            raise UserError("room", f"ไดรฟ์นั้นเหลือที่ไม่พอ ต้องว่าง {much(size + SPARE)}")
+        new.mkdir(parents=True, exist_ok=True)
+        for x in have:  # each is complete there or not there at all
+            t = new / f"coming-{x.name}"
+            shutil.rmtree(t) if t.is_dir() else t.unlink(missing_ok=True)
+            shutil.copytree(x, t, copy_function=shutil.copyfile) if x.is_dir() else shutil.copyfile(x, t)
+            os.replace(t, new / x.name)
+        if new == home:
+            PLACE.unlink(missing_ok=True)
+        else:
+            PLACE.write_text(str(new), "utf-16")  # the uninstaller reads it too
+        for x in [*(was / n for n in mine), *was.glob("*.part*")]:
+            shutil.rmtree(x, ignore_errors=True) if x.is_dir() else x.unlink(missing_ok=True)
+        if was != home:
+            try:
+                was.rmdir()
+            except OSError:
+                pass
+        HERE = new
+
+
 def about():
     """For the page: for every choice of parts at either level, how much is to come and how long it takes."""
+    settle()
     try:
         ways()
     except NotHere as e:
         return {"no": str(e)}
-    out, s = {"best": no_best(), "plans": {}}, state()
+    out, s = {"best": no_best(), "plans": {}, "drive": drive(), "free": shutil.disk_usage(HERE if HERE.exists() else HERE.parent).free, "place": "" if HERE == DATA / "separator" else str(HERE)}, state()
     for k in range(1, 8):
         parts = [p for i, p in enumerate(("voice", "bass", "drums")) if k >> i & 1]
         for best in (False, True):
             if best and out["best"]:
                 continue
             todo = plan(parts, best)
+            fit, need = fitting(todo, parts)
+            less = bool(fit) and fit[0][0] != todo[0][0]
+            todo = fit or todo
             net, way, lib = todo[0]
             pace = s.get(f"{net}/{way}", 0)
             if net == "polar" and len(todo) > 1:  # where the card is slower than the processor
@@ -237,7 +347,7 @@ def about():
             if net == "large":
                 pace *= turns(pace) * len(parts)
             size = rest(net, lib, parts)
-            out["plans"][("best:" if best else "") + "+".join(parts)] = {"size": size, "ready": not size and pace > 0, "pace": pace, "net": net, "way": way}
+            out["plans"][("best:" if best else "") + "+".join(parts)] = {"size": size, "ready": not size and pace > 0, "pace": pace, "net": net, "way": way, "less": less, "need": 0 if fit else need}
     return out
 
 
@@ -250,8 +360,7 @@ def fetch(name, on):
     if dest.exists():
         return dest
     HERE.mkdir(parents=True, exist_ok=True)
-    need = weight(name) + (WEIGHTS[name][1] if name in WEIGHTS else 0) - sum(f.stat().st_size for f in HERE.glob(f"{name}.part*"))
-    if shutil.disk_usage(HERE).free < 500 * 1024 ** 2 + need:
+    if room([name])[1]:
         raise OSError(28, "no space left")
     if name in WEIGHTS:
         return _weights(name, dest, on)
@@ -317,8 +426,8 @@ def _weights(name, dest, on):
 @contextmanager
 def alone(waiting):
     """One song at a time: each wants the whole graphics card, or gigabytes of memory. A lock that goes away with its owner."""
-    HERE.mkdir(parents=True, exist_ok=True)
-    f, told = open(HERE / "busy", "a+b"), False
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    f, told = open(STATE.with_name("busy"), "a+b"), False
     while True:
         try:
             if WIN:
@@ -590,13 +699,21 @@ def separate(src, stream, seconds, parts, tmp, on, note, section=None, best=Fals
     need, tmp = heard(parts), Path(tmp)
     with alone(lambda: note("line")):
         gently()
+        settle()
         if os.environ.get("OL_NET"):  # the tests: a network that hears the same share of everything everywhere
             net = "large" if best else "polar" if need == ["voice"] else "small"
             return _separate(singer(net, "test", None, need), net, "test", src, stream, seconds, parts, tmp, on, section)
         todo = plan(parts, best)
         while True:
-            full, done, since, told = max(1, rest(*todo[0][::2], parts)), {}, time.time(), [0]
-            if full > 1:
+            fit, need_free = fitting(todo, parts)
+            if not fit:
+                raise full(need_free)
+            if fit[0][0] != todo[0][0] and warn is not None:
+                warn.append(f"{drive()}เหลือที่น้อย จึงใช้ตัวแยกเสียงขนาดเล็กลง")
+                best = False
+            todo = fit
+            size_all, done, since, told = max(1, rest(*todo[0][::2], parts)), {}, time.time(), [0]
+            if size_all > 1:
                 note("tools")
 
             def coming(name):
@@ -606,13 +723,13 @@ def separate(src, stream, seconds, parts, tmp, on, note, section=None, best=Fals
                     done[name] = size * p / 100
                     if time.time() - told[0] > 0.25:
                         told[0], got = time.time(), sum(done.values())
-                        on(min(99, got / full * 100), max(0, (full - got) / got * (time.time() - since)) if time.time() - since > 3 and got else 0)
+                        on(min(99, got / size_all * 100), max(0, (size_all - got) / got * (time.time() - since)) if time.time() - since > 3 and got else 0)
                 return tell
             try:
                 net, way, lib = choose(todo, parts, coming, note)
             except (OSError, ValueError) as e:
                 if getattr(e, "errno", 0) == 28:
-                    raise
+                    raise full() from e
                 raise UserError("network", "โหลดตัวแยกเสียงไม่สำเร็จ เช็กอินเทอร์เน็ต แล้วกดลองใหม่") from e
             if best and net != "large" and warn is not None:
                 warn.append("เครื่องนี้ใช้คุณภาพสูงสุดไม่สำเร็จ จึงแยกด้วยคุณภาพปกติ")

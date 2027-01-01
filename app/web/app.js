@@ -779,13 +779,22 @@ const stemName = (stem) => { const k = stemsIn(stem).map((x) => STEMS[x]); retur
 /** The line under the size: how long it takes here, or what comes with the first one. */
 function stemNote(sp, seconds, set) {
   const p = stemPlan(sp), m = Math.round(seconds * p.pace / 60), cpu = p.way === "cpu";
-  const first = p.size > 0 && `ครั้งแรกโหลดตัวแยกเสียงเพิ่ม ${bytes(p.size)}` + (cpu ? " เครื่องนี้แยกด้วยซีพียู อาจต้องรอนาน" : ""), long = p.ready && seconds > 0 && (m < 1 ? "แยกเสียงไม่ถึงนาที" : m < 60 ? `แยกเสียงราว ${m} นาที` : `แยกเสียงราว ${Math.round(m / 6) / 10} ชั่วโมง`);
+  if (p.need) return [`${S.separator.drive}ว่าง ${bytes(S.separator.free) || "0 MB"} แต่ตัวแยกเสียงต้องใช้ ${bytes(p.need)} `.replace(/(\d) /g, "$1\u00a0"), h("button.link", { onclick: moveStems }, "ย้ายไดรฟ์")];
+  const first = p.size > 0 && (p.less ? `${S.separator.drive}เหลือน้อย จะใช้ตัวแยกเสียงขนาดเล็กลง ` : "") + `ครั้งแรกโหลดตัวแยกเสียงเพิ่ม ${bytes(p.size)}` + (cpu ? " เครื่องนี้แยกด้วยซีพียู อาจต้องรอนาน" : ""), long = p.ready && seconds > 0 && (m < 1 ? "แยกเสียงไม่ถึงนาที" : m < 60 ? `แยกเสียงราว ${m} นาที` : `แยกเสียงราว ${Math.round(m / 6) / 10} ชั่วโมง`);
   return [first || long || "แยกเสียงจากต้นฉบับ", !PURE.includes(sp.format) && " ", !PURE.includes(sp.format) && h("button.link", { onclick: () => set({ format: "wav", abit: undefined }) }, "เอาไปทำเพลงต่อ ใช้ WAV")];
 }
+/** The big files go to a drive with space; what waited for it goes on by itself. */
+async function moveStems() {
+  toast("เลือกไดรฟ์หรือโฟลเดอร์ที่มีที่ว่าง"); const r = await run("separator", { move: true }); if (r.error || r.kept) return;
+  if (r.native === false) return toast("ย้ายได้จากหน้าต่างโปรแกรมเท่านั้น");
+  haveStems(r); toast(r.place ? "ย้ายตัวแยกเสียงแล้ว" : "ตัวแยกเสียงอยู่กับโปรแกรมแล้ว");
+}
+function haveStems(s) { S.separator = s; if (stemOf(spec).length) { drawMake(); drawWill(); } if ($("settings").open) drawSettings(); }
+addEventListener("focus", async () => { if (Object.values(S?.separator?.plans || {}).some((p) => p.need || p.less)) { const s = await api("separator"); if (!s.error) haveStems(s); } });  // somebody may have made space meanwhile
 /** The separator's line in the settings. */
 function stemState() {
-  const s = S.separator || {}, say = (p) => (p ? (p.ready ? `พร้อมใช้ ทำงานด้วย${{ card: "การ์ดจอ", mlx: "ชิป Apple" }[p.way] || "ซีพียู"}` : p.size ? `โหลดเองครั้งแรกที่ใช้ ${bytes(p.size)}` : "โหลดไว้แล้ว") : "");
-  return [`คุณภาพปกติ ${say(s.plans?.voice)}`, h("br"), `คุณภาพสูงสุด ${s.best || say(s.plans?.["best:voice"])}`];
+  const s = S.separator || {}, say = (p) => (p ? (p.need ? `ต้องมีที่ว่าง ${bytes(p.need)} ตอนนี้${s.drive}ว่าง ${bytes(s.free) || "0 MB"}` : p.ready ? `พร้อมใช้ ทำงานด้วย${{ card: "การ์ดจอ", mlx: "ชิป Apple" }[p.way] || "ซีพียู"}` : p.size ? `โหลดเองครั้งแรกที่ใช้ ${bytes(p.size)}` : "โหลดไว้แล้ว") : "");
+  return [`คุณภาพปกติ ${say(s.plans?.voice)}`, h("br"), `คุณภาพสูงสุด ${s.best || say(s.plans?.["best:voice"])}`, s.place && h("br"), s.place && `อยู่ที่ ${s.place}`];
 }
 
 function plan(sp, d = single(), cut = trim) {
@@ -1123,7 +1132,7 @@ function card(j) {
   const blank = icon(kindIn(j.srcs ? INTO : FMT, j.spec.format) || "video"), thumb = h("div.thumb", { role: "gridcell" }, blank, j.thumb && h("img", { src: own(j.thumb), alt: "", loading: "lazy", draggable: "false", referrerpolicy: "no-referrer", onerror: (e) => e.target.remove() }));
   const detail = j.files.length > 1 ? `${j.files.length} ไฟล์` : (main?.spec || []).map((x, i) => (i ? x : x.replace(new RegExp("^" + label(j.spec.format) + " ", "i"), ""))).slice(0, 2).join(" "), tune = [main?.bpm && main.bpm + " BPM", main?.key].filter(Boolean).join(" ");
   const warn = (j.warnings || []).join(" · "), kind = h("b", {}, label(j.spec.format) + (j.spec.stem ? " " + stemName(j.spec.stem) : ""));
-  const sub = st === "error" ? h("div.m.bad", { role: "gridcell" }, h("span.cut1", { title: j.error.msg }, j.error.msg), h("span.brief", {}, "ไม่สำเร็จ"), LOGIN.includes(code) && link("เลือกเบราว์เซอร์", () => openSettings("account")), ["blocked", "engine"].includes(code) && link("อัปเดต yt-dlp", updateEngine), ["disk", "perm"].includes(code) && link("เปลี่ยนโฟลเดอร์", () => openSettings("files")))
+  const sub = st === "error" ? h("div.m.bad", { role: "gridcell" }, h("span.cut1", { title: j.error.msg }, j.error.msg), h("span.brief", {}, "ไม่สำเร็จ"), LOGIN.includes(code) && link("เลือกเบราว์เซอร์", () => openSettings("account")), ["blocked", "engine"].includes(code) && link("อัปเดต yt-dlp", updateEngine), ["disk", "perm"].includes(code) && link("เปลี่ยนโฟลเดอร์", () => openSettings("files")), code === "room" && link("ย้ายไดรฟ์", moveStems), code === "room" && link(j.srcs ? "แปลงแบบไม่แยก" : "โหลดแบบไม่แยก", () => act(j, "whole")))
     : st === "done" ? h("div.m", { role: "gridcell" }, kind, h("span.cut1", { title: [tune, bytes(size), detail, j.channel, warn].filter(Boolean).join(" · ") }, h("span.size1", {}, tune || bytes(size)), h("span.rest1", {}, [detail, sec && `ช่วง ${clock(sec[0])}-${clock(sec[1])}`, warn].filter(Boolean).map((x) => " · " + x).join("")))) : h("div.m", { role: "gridcell" }, kind, h("span.doing.cut1"));
   const more = btn("dots", "เพิ่มเติม", (e) => { select(j.id); under(e, choices(now())); });
   const acts = st === "done" ? [btn("folder", "เปิดโฟลเดอร์", () => run("reveal", { path: main.path })), more] : [LIVE.includes(st) ? btn("pause", j.srcs ? "หยุดไว้" : "พัก", () => act(j, "pause")) : btn(st === "paused" && !j.srcs ? "play" : "retry", st === "paused" ? goOn(j) : "ลองใหม่", () => act(j, "retry")), btn("x", st === "error" ? "เอาออกจากรายการ" : "ยกเลิก", () => drop(now()))];
@@ -1205,7 +1214,7 @@ function drawSettings() {
       ...programRows(row, on),
       row("yt-dlp " + (E.version || ""), E.busy ? "กำลังอัปเดต" : E.error || "อัปเดตเองวันละครั้ง" + (E.checked ? " เช็กล่าสุด " + stamp(E.checked) : ""), h("button.soft", { disabled: E.busy, onclick: updateEngine }, E.busy ? "กำลังอัปเดต" : "อัปเดต Engine")),
       row("FFmpeg", E.ffmpeg === false ? `กำลังติดตั้ง ${E.ffmpegPct || 0}%` : "ติดตั้งและซ่อมให้อัตโนมัติ"),
-      !S.separator?.no && row("ตัวแยกเสียง", stemState()),
+      !S.separator?.no && row("ตัวแยกเสียง", stemState(), S.native && h("button.soft", { onclick: moveStems }, "ย้ายไดรฟ์")),
       row("บันทึกปัญหา", "ส่งไฟล์นี้ให้คนดูแลเมื่อมีอะไรผิดปกติ", h("button.soft", { onclick: () => api("log") }, "เปิดบันทึก")),
       h("p.dim.foot", {}, "ใช้ภายใน Originals Studio โหลดเฉพาะงานที่มีสิทธิ์ใช้")]],
   };
@@ -1232,7 +1241,7 @@ function listen() {
       later();
     } else if (kind === "gone") { S.jobs = S.jobs.filter((j) => j.id !== value); later(); }
     else if (kind === "engine") { S.engine = value; drawBanner(); drawNav(); if ($("settings").open) drawSettings(); }
-    else if (kind === "separator") { S.separator = value; if (stemOf(spec).length) { drawMake(); drawWill(); } if ($("settings").open) drawSettings(); }
+    else if (kind === "separator") { haveStems(value); }
     else if (kind === "self") { const was = S.self.ready; S.self = value; drawSelf(was); }
     else if (kind === "settings") applySettings(value);
     else if (kind === "frame") { S.frame = value; drawFrame(); }

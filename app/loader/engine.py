@@ -378,7 +378,7 @@ def wave_source(y, info):
     main = max(f.get("language_preference") or -1 for f in fs)
     f = min((f for f in fs if (f.get("language_preference") or -1) == main), key=lambda f: (F.has_v(f), f.get("tbr") or f.get("abr") or 9e9))
     size = f.get("filesize") or f.get("filesize_approx") or (f.get("tbr") or f.get("abr") or 0) * 125 * dur
-    return {"url": f["url"], "duration": dur, "headers": headers_for(y, f)} if size <= 45e6 else None
+    return {"url": f["url"], "duration": dur, "headers": headers_for(y, f), "from": f.get("available_at") or 0} if size <= 45e6 else None
 
 
 def shape(path, dur):
@@ -415,10 +415,16 @@ def wave(ytdlp, src):
 
 # ---------------------------------------------------------------- tempo and key
 
+def until(*fs):
+    """YouTube hands a stream out only some seconds after it was asked for. Earlier it says 403."""
+    time.sleep(max(0, min(60, max(f.get("available_at") or 0 for f in fs) - time.time())))
+
+
 def fetch(ytdlp, src, dest):
     """The light stream in pieces: sites slow down one long request."""
     from yt_dlp.networking import Request
     step, at, total = 2_000_000, 0, None
+    until({"available_at": src.get("from")})
     with ytdlp.YoutubeDL({"logger": Log(), "quiet": True, "socket_timeout": 20}) as y, open(dest, "wb") as f:
         while total is None or at < total:
             r = y.urlopen(Request(src["url"], headers={**src["headers"], "Range": f"bytes={at}-{at + step - 1}"}))
@@ -1096,6 +1102,7 @@ def ranges(y, f, threads):
     if threads < 2 or f.get("protocol") not in ("http", "https") or f.get("fragments") or f.get("is_live"):
         return None
     try:
+        until(f)
         from yt_dlp.downloader import PROTOCOL_MAP
         from yt_dlp.downloader.fragment import FragmentFD
         from yt_dlp.networking import Request
@@ -1255,6 +1262,8 @@ def download(ytdlp, req):
     tmp.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(tmp).free < 300 * 1024 * 1024:
         raise UserError("disk", "พื้นที่ดิสก์เหลือไม่ถึง 300 MB\nลบไฟล์หรือเปลี่ยนโฟลเดอร์ปลายทาง แล้วกดลองใหม่")
+    from . import separate as S
+    S.early(S.wanted(spec) if fmt["kind"] == "audio" else [], spec.get("best"))
     files, warnings = [], []
     emit(ev="stage", stage="prepare")
 
@@ -1384,6 +1393,7 @@ def download(ytdlp, req):
                 emit(ev="stage", stage="section")
                 try:
                     heads = [headers_for(y, f) for f in picks]
+                    until(*picks)
                     convert([f["url"] for f in picks], spec, out, section=section, meta=meta, gpu=gpu, warn=warnings,
                             on_pct=on_pct, headers=heads)
                     done = True
@@ -1426,7 +1436,6 @@ def download(ytdlp, req):
                     raise UserError("noaudio", "ลิงก์นี้ไม่มีเสียง")
                 ext = "wav" if a["codec_name"].startswith("pcm") else ORIG_EXT.get(a["codec_name"], "mka")
                 out = tmp / f"out.{ext}"
-            from . import separate as S
             apart = S.wanted(spec) if fmt["kind"] == "audio" else []
             if apart and spec["format"] == "orig":  # made anew, so kept whole
                 ext, out = "wav", tmp / "out.wav"
@@ -1525,6 +1534,7 @@ def follow():
 
 def main():
     global _out
+    sys.modules["loader.engine"] = sys.modules[__name__]  # this very module for the others, not a second copy with a UserError of its own
     if os.name != "nt":
         threading.Thread(target=follow, daemon=True).start()
     _out = os.fdopen(os.dup(1), "w", encoding="utf-8")
@@ -1552,7 +1562,6 @@ def main():
         elif req["do"] == "hear":
             emit(ev="result", value=hear(req["path"], req.get("told") or {}))
         elif req["do"] == "make":
-            sys.modules["loader.engine"] = sys.modules[__name__]  # this very module, not a second copy of it
             from . import local
             files, warnings = local.make(req)
             shutil.rmtree(req["tmp"], ignore_errors=True)

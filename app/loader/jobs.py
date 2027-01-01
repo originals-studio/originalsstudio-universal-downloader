@@ -205,6 +205,8 @@ class Manager:
             if not j:
                 return
             st = j["status"]
+            if what == "whole" and st == "error":  # the song as it is, not taken apart
+                j["spec"], what = {k: v for k, v in j["spec"].items() if k not in ("stem", "best")}, "retry"
             if what == "retry" and st == "done":  # keep the finished one in the history, queue a fresh copy
                 n = {**j, "id": uuid.uuid4().hex[:12], "status": "queued", "stage": "", "pct": 0, "tries": 0, "plain": False, "again": False, "files": [],
                      "warnings": [], "error": None, "created": time.time()}

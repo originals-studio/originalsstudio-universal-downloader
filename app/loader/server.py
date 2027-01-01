@@ -282,6 +282,24 @@ class App:
         self.bus.send("settings", self.settings.value)
         return self.settings.value
 
+    def api_separator(self, move=False):
+        """What it needs and where it is; or takes it to a drive chosen here."""
+        if move:
+            if not self.window:
+                return {"native": False}
+            import webview
+            r = self.window.create_file_dialog(webview.FileDialog.FOLDER)
+            if not r:
+                return {"kept": True}
+            try:
+                separate.move(r if isinstance(r, str) else r[0])
+            except local.E.UserError as e:
+                return {"error": {"code": e.code, "msg": e.msg}}
+            for j in list(self.jobs.jobs):  # those that waited for the space
+                if j["status"] == "error" and (j.get("error") or {}).get("code") == "room":
+                    self.jobs.act(j["id"], "retry")
+        return separate.about()
+
     def api_pick(self, what="folder"):
         if not self.window:
             return {"path": None, "native": False}

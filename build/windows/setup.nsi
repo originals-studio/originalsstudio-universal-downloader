@@ -350,6 +350,17 @@ Section Uninstall
   RMDir /r "$INSTDIR\venv"
   RMDir /r "$INSTDIR\python"
   RMDir /r "$INSTDIR\bin"
+  ; the separator, if it was moved to another drive: only the folder the program made there
+  ClearErrors
+  FileOpen $0 "$INSTDIR\data\separator-place.txt" r
+  ${IfNot} ${Errors}
+    FileReadUTF16LE $0 $1
+    FileClose $0
+    StrCpy $2 $1 "" -33
+    ${If} $2 == "\Universal Downloader - Separator"
+      RMDir /r "$1"
+    ${EndIf}
+  ${EndIf}
   RMDir /r "$INSTDIR\data"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

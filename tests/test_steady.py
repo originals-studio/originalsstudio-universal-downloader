@@ -273,3 +273,114 @@ def test_says_what_is_missing_on_the_disk_before_it_starts(tmp_path, monkeypatch
     with pytest.raises(engine.UserError, match="8.2 GB") as e:
         engine.download(type("L", (), {"YoutubeDL": Y}), {"spec": {"format": "mkv"}, "cfg": {}, "folder": str(tmp_path), "tmp": str(tmp_path / "t"), "url": "u", "info": info})
     assert e.value.code == "disk"
+
+
+# ---------------------------------------------------------------- a full drive, and the separator
+
+GB = 1e9
+
+
+@pytest.fixture
+def parted(tmp_path, monkeypatch):
+    """A computer with a graphics card of 12 GB, and a drive with as much space as the test says."""
+    from loader import separate as P
+    free = {"is": 0}
+    monkeypatch.delenv("OL_NET", raising=False)
+    monkeypatch.setattr(P, "DATA", tmp_path / "data")
+    (tmp_path / "data").mkdir()
+    monkeypatch.setattr(P, "PLACE", tmp_path / "data/separator-place.txt")
+    monkeypatch.setattr(P, "STATE", tmp_path / "data/separator/state.json")
+    monkeypatch.setattr(P, "HERE", P.HERE)
+    monkeypatch.setattr(P, "ways", lambda: [("card", "win"), ("cpu", "win")])
+    monkeypatch.setattr(P, "memory", lambda: 12 * P.GB)
+    monkeypatch.setattr(P.shutil, "disk_usage", lambda p: type("U", (), {"free": free["is"]})())
+    P.settle()
+    return P, free
+
+
+@pytest.mark.parametrize("free, best, nets", [(9, True, ["large", "small", "polar", "polar"]), (3, True, ["small", "polar", "polar"]), (3, False, ["small", "polar", "polar"]), (1.2, True, ["polar", "polar"]), (0.4, True, [])])
+def test_a_drive_with_less_space_gets_a_smaller_network(parted, free, best, nets):
+    P, disk = parted
+    disk["is"] = free * GB
+    assert [x[0] for x in P.fitting(P.plan(["voice", "music"], best), ["voice", "music"])[0]] == nets
+    p = P.about()["plans"][("best:" if best else "") + "voice"]
+    assert bool(p["need"]) is not bool(nets) and p["less"] is (bool(nets) and nets[0] != ("large" if best else "small"))
+
+
+def test_no_space_is_told_before_the_song_is_fetched(parted, tmp_path, monkeypatch):
+    from loader import engine, local
+    P, disk = parted
+    disk["is"] = 0.4 * GB
+    monkeypatch.setattr(engine, "_out", open(os.devnull, "w"))
+    (tmp_path / "a.wav").write_bytes(b"x")
+    ask = {"spec": {"format": "wav", "stem": "music+voice"}, "cfg": {}, "folder": str(tmp_path), "tmp": str(tmp_path / "t"), "url": "u", "srcs": [{"path": str(tmp_path / "a.wav")}]}
+    for go in (lambda: engine.download(None, ask), lambda: local.make(ask)):  # None: nothing of yt-dlp may be touched
+        with pytest.raises(engine.UserError, match=r"ต้องว่าง \d{3}\sMB ตอนนี้ว่าง 400\sMB") as e:
+            go()
+        assert e.value.code == "room" and len(e.value.msg.split("\n")) == 2
+
+
+def test_separator_moves_to_another_drive_and_back(parted, tmp_path, monkeypatch):
+    P, disk = parted
+    disk["is"], home = 9 * GB, tmp_path / "data/separator"
+    home.mkdir()
+    (home / "small.bin").write_bytes(b"weights")
+    (home / "win-1/onnx").mkdir(parents=True)
+    (home / "win-1/onnx/a.dll").write_bytes(b"lib")
+    P.keep(**{"small/card": 0.1})
+    other, real = tmp_path / "ไดรฟ์ D", os.stat
+    other.mkdir()
+    monkeypatch.setattr(P.os, "stat", lambda p, *a, **k: type("T", (), {"st_dev": 2})() if str(p) == str(other) else real(p, *a, **k))
+    P.move(other)
+    there = other / P.FOLDER
+    assert P.HERE == there and (there / "small.bin").read_bytes() == b"weights" and (there / "win-1/onnx/a.dll").is_file()
+    assert not (home / "small.bin").exists() and not (home / "win-1").exists() and P.state() == {"small/card": 0.1}
+    assert P.about()["place"] == str(there) and P.room(["small.bin", "win"]) == (0, 0)
+    there.rename(other / "gone")  # the drive is not there today
+    assert P.about()["place"] == ""
+    (other / "gone").rename(there)
+    P.move(tmp_path)  # the program's own drive
+    assert P.HERE == home and (home / "small.bin").is_file() and not there.exists() and not P.PLACE.exists()
+    with P.alone(lambda: None), pytest.raises(Exception, match="รอให้แยกเสียง"):
+        P.move(other)
+
+
+def test_song_as_it_is_after_all(app):
+    a = app()
+    j = add(a)
+    assert until(lambda: j["status"] == "done" and not a.jobs.procs)
+    was = {**j["spec"], "stem": "music", "best": True}
+    j.update(status="error", error={"code": "room", "msg": "x"}, spec=was)
+    a.jobs.act(j["id"], "whole")
+    assert "stem" not in j["spec"] and "best" not in j["spec"] and "stem" in was and until(lambda: j["status"] == "done")
+
+
+def test_nothing_is_asked_for_before_the_site_hands_it_out(monkeypatch, tmp_path):
+    from loader import engine
+    slept, asked = [], []
+    monkeypatch.setattr(engine.time, "sleep", slept.append)
+    monkeypatch.setattr(engine.time, "time", lambda: 1000)
+
+    class Y:
+        def urlopen(self, r):
+            asked.append(list(slept))
+            raise OSError("enough")
+    f = {"url": "https://a.test/x", "protocol": "https", "available_at": 1005}
+    assert engine.ranges(Y(), f, 8) is None and asked == [[5]]
+    engine.until({"available_at": 900}, {})
+    engine.until({"available_at": 9999})
+    assert slept == [5, 0, 60]
+
+
+@pytest.mark.parametrize("do", ["make", "download"])
+def test_the_worker_says_the_reason_itself(tmp_path, do):
+    """Run as the program runs it: a second copy of engine.py would have another UserError, and the reason would be lost."""
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text("import shutil\nshutil.disk_usage = lambda p: type('U', (), {'free': 4e8})()")
+    (tmp_path / "a.wav").write_bytes(b"x")
+    ask = {"do": do, "spec": {"format": "wav", "stem": "music"}, "cfg": {}, "folder": str(tmp_path), "tmp": str(tmp_path / "t"), "url": "u", "srcs": [{"path": str(tmp_path / "a.wav")}]}
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(site), str(ROOT / "app")]), "OL_HOME": str(tmp_path / "home")}
+    env.pop("OL_NET", None)
+    r = subprocess.run([sys.executable, "-m", "loader.engine", "--light"], input=json.dumps(ask), capture_output=True, encoding="utf-8", env=env, timeout=60)
+    assert json.loads(r.stdout.splitlines()[-1])["code"] == "room", r.stderr[-800:]
