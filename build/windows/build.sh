@@ -19,7 +19,7 @@ mkdir -p "$SP" "$P/Scripts"; (cd sp; tar c --exclude=__pycache__ --exclude=./bin
 cp sp/bin/deno.exe "$P/Scripts/"; cp launcher.exe "$P/Universal Downloader.exe"
 sed -i -E 's#^"?(\.\./)*bin/deno\.exe"?,#../../Scripts/deno.exe,#; /^"?(\.\.\/)*bin\//d; /^"?(\.\.\/)*share\//d' "$SP"/*.dist-info/RECORD   # so an update can replace it
 unzip -q -o -j ff.zip '*/bin/ffmpeg.exe' '*/bin/ffprobe.exe' -d "$STAGE/bin"; unzip -q -o -j uv.zip uv.exe -d "$STAGE/bin"
-(cd "$ROOT/app"; tar c --exclude=__pycache__ --exclude=./install --exclude=icon.icns .) | tar x -C "$STAGE/app"
+(cd "$ROOT/app"; tar c --exclude=__pycache__ --exclude=.ruff_cache --exclude=./install --exclude=icon.icns .) | tar x -C "$STAGE/app"
 "$(uv python find 3.12)" -S -m compileall -q -j 4 "$P/Lib" "$STAGE/app" > /dev/null || true   # first start without a wait
 mkdir -p art; if [ -n "${2:-}" ]; then node "$HERE/art.js" "$W/art" "$2"; "$PY" -c "
 import glob

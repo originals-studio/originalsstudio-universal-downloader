@@ -7,7 +7,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SKIP = {"__pycache__", ".pytest_cache", "install.ps1", "icon.ico"}
+SKIP = {"__pycache__", ".ruff_cache", ".pytest_cache", "install.ps1", "icon.ico"}
 GUIDE, SETUP = ROOT / "อ่านก่อนติดตั้ง.txt", ROOT / "Universal Downloader Setup.exe"
 MAC = [ROOT / "Install - Mac.command", ROOT / "Uninstall - Mac.command"] + sorted(p for p in (ROOT / "app").rglob("*") if p.is_file() and not SKIP & set(p.parts))
 

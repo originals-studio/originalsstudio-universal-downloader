@@ -16,7 +16,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKIP = {"__pycache__", ".DS_Store"}
+SKIP = {"__pycache__", ".ruff_cache", ".DS_Store"}
 KEEP = 3  # older ones go
 
 
