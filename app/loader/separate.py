@@ -362,12 +362,12 @@ def opened(graph, way):
         ort.disable_telemetry_events()
     o, r = ort.SessionOptions(), ort.RunOptions()
     o.log_severity_level = 3
+    o.enable_mem_reuse = False  # reuse keeps every size there ever was: 8 GB instead of 2
     if way == "card":
         o.enable_mem_pattern, o.execution_mode = False, ort.ExecutionMode.ORT_SEQUENTIAL
         o.add_session_config_entry("ep.dml.disable_graph_fusion", "1")  # melted into one, the graph answers wrong: tests/dml_stand_in.py
         want = [("DmlExecutionProvider", {"performance_preference": "high_performance", "device_filter": "gpu"})]
     else:
-        o.enable_mem_reuse = False  # reuse keeps every size there ever was: 8 GB instead of 2
         r.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")  # hand it back after each piece
         want = ["CPUExecutionProvider"]
     s = ort.InferenceSession(str(graph), o, providers=want)

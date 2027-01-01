@@ -32,7 +32,10 @@ int wmain(int, wchar_t** a) {
     ComPtr<IDMLDevice> dml; must(create(d3d.Get(), DML_CREATE_DEVICE_FLAG_NONE, DML_FEATURE_LEVEL_5_0, IID_PPV_ARGS(&dml)), "DirectML");
     try {
         Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "stand-in");
-        Ort::SessionOptions o; o.DisableMemPattern(); o.SetExecutionMode(ORT_SEQUENTIAL);
+        Ort::SessionOptions o; o.SetExecutionMode(ORT_SEQUENTIAL);
+        // the program also turns reuse off, which only Python can say: the switch stands right after the one for patterns
+        auto* raw = reinterpret_cast<unsigned char*>(static_cast<OrtSessionOptions*>(o)); std::vector<unsigned char> was(raw, raw + 96); o.DisableMemPattern();
+        if (!getenv("REUSE")) { size_t k = 0; while (k < 95 && raw[k] == was[k]) k++; if (k > 94 || was[k] != 1 || raw[k] != 0 || raw[k + 1] != 1) { printf("no switch for reuse\n"); return 2; } raw[k + 1] = 0; }
         const OrtDmlApi* api = nullptr;
         Ort::ThrowOnError(Ort::GetApi().GetExecutionProviderApi("DML", ORT_API_VERSION, reinterpret_cast<const void**>(&api)));
         Ort::ThrowOnError(api->SessionOptionsAppendExecutionProvider_DML1(o, dml.Get(), queue.Get()));
