@@ -193,7 +193,7 @@ def state():
 
 def keep(**kw):
     t = STATE.with_suffix(".new")
-    t.write_text(json.dumps({**state(), **kw}), "utf-8")
+    t.write_text(json.dumps({k: v for k, v in {**state(), **kw}.items() if v is not None}), "utf-8")
     os.replace(t, STATE)
 
 
@@ -576,10 +576,6 @@ class Wave:
         x.flush()
 
 
-class GaveUp(Exception):
-    """The graphics card stopped in the middle of a song."""
-
-
 def separate(src, stream, seconds, parts, tmp, on, note, section=None, best=False, warn=None):
     """src: a file; stream: its sound as FFprobe tells it; parts: names from NAMES. on(percent, seconds left), note(stage). Returns {part: file}."""
     from .engine import UserError
@@ -628,6 +624,7 @@ def separate(src, stream, seconds, parts, tmp, on, note, section=None, best=Fals
                 if isinstance(e, OSError) and e.errno == 28 or way == "cpu":
                     raise
                 sys.stderr.write(f"separator: {net} on {way} gave up, the next one starts again: {e!r}\n")
+                keep(**{f"{net}/{way}": None})  # tried anew before the next song: the card or its driver may be another one now
                 todo = [x for x in todo if x[:2] != (net, way)]
                 if net == "large" or not todo:
                     todo = [x for x in plan(parts) if x[:2] != (net, way)]

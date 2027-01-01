@@ -605,5 +605,6 @@ def test_another_way_takes_over(tmp_path, monkeypatch, best):
     src = song(tmp_path, 44100, 45)
     r = P.separate(src, {"index": 0, "sample_rate": "44100"}, 45, ["voice"], tmp_path, lambda *a: None, lambda s: None, best=best, warn=warn)
     x, v = numbers(src), numbers(r["voice"])
+    assert P.state() == {"polar/cpu": P.state()["polar/cpu"]}
     assert said == [("large", "card")] * best + [("small", "card"), ("polar", "card"), ("polar", "cpu")] and len(warn) == best
     assert x.shape == v.shape and np.abs(v - x / 4)[50:-50].max() < 0.004

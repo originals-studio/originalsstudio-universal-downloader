@@ -4,6 +4,7 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
+#include <psapi.h>
 #include <DirectML.h>
 #include <chrono>
 #include <cstdio>
@@ -14,6 +15,8 @@
 #include "dml_provider_factory.h"
 using Microsoft::WRL::ComPtr;
 static void must(HRESULT r, const char* what) { if (FAILED(r)) { printf("%s: 0x%08lx\n", what, (unsigned long)r); exit(2); } }
+
+static void memory(const char* when) { PROCESS_MEMORY_COUNTERS m{}; GetProcessMemoryInfo(GetCurrentProcess(), &m, sizeof m); printf("memory %s: %.2f GB, most %.2f GB\n", when, m.PagefileUsage / 1e9, m.PeakPagefileUsage / 1e9); fflush(stdout); }
 
 int wmain(int, wchar_t** a) {
     ComPtr<IDXGIFactory4> factory; must(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "factory");
@@ -36,6 +39,7 @@ int wmain(int, wchar_t** a) {
         if (h == "alone") o.AddConfigEntry("ep.dml.disable_graph_fusion", "1");
         if (h == "plain") o.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
         Ort::Session s(env, a[1], o);
+        memory("opened");
         Ort::AllocatorWithDefaultOptions mem;
         std::vector<Ort::AllocatedStringPtr> kept; std::vector<const char*> names;
         for (size_t k = 0; k < s.GetOutputCount(); k++) { kept.push_back(s.GetOutputNameAllocated(k, mem)); names.push_back(kept.back().get()); }
@@ -52,10 +56,11 @@ int wmain(int, wchar_t** a) {
         auto t = std::chrono::steady_clock::now();
         auto y = s.Run(Ort::RunOptions{nullptr}, asks.data(), in.data(), in.size(), names.data(), names.size());
         printf("run %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
+        memory("done");
         for (size_t k = 0; k < y.size(); k++) {
             auto about = y[k].GetTensorTypeAndShapeInfo();
             size_t size = about.GetElementCount() * (about.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 ? 2 : 4);
             std::ofstream(std::wstring(a[3]) + L"." + std::to_wstring(k), std::ios::binary).write((const char*)y[k].GetTensorRawData(), size);
         }
-    } catch (const std::exception& e) { printf("%s\n", e.what()); return 3; }
+    } catch (const std::exception& e) { memory("failed"); printf("%.300s\n", e.what()); return 3; }
 }

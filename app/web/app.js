@@ -9,7 +9,10 @@ const ICON = {
   folder: '<path d="M3 7.500A1.500 1.500 0 0 1 4.500 6h4.200l2 2h8.800A1.500 1.500 0 0 1 21 9.500v8a1.500 1.500 0 0 1-1.500 1.500h-15A1.500 1.500 0 0 1 3 17.500z"/>',
   gear: '<path d="M4 7.500h9.500M18.500 7.500H20M4 16.500h1.500M10.500 16.500H20"/><circle cx="16" cy="7.500" r="2.500"/><circle cx="8" cy="16.500" r="2.500"/>',
   cut: '<circle cx="6" cy="6.500" r="2.500"/><circle cx="6" cy="17.500" r="2.500"/><path d="M8.200 7.800L20 16.500M8.200 16.200L20 7.500"/>', to: '<path d="M5 12h14M13.500 6.500L19 12l-5.500 5.500"/>', play: '<path d="M8 5.500v13l11-6.500z" fill="currentColor"/>', pause: '<path d="M9 6v12M15 6v12"/>', x: '<path d="M6.500 6.500l11 11M17.500 6.500l-11 11"/>',
-  retry: '<path d="M19 12a7 7 0 1 1-2.200-5.100M19 3.500V8h-4.500"/>', next: '<path d="M9.500 6.500L15 12l-5.500 5.500"/>', warn: '<circle cx="12" cy="12" r="8.500"/><path d="M12 7.800v5M12 16v.1"/>',
+  retry: '<path d="M19 12a7 7 0 1 1-2.200-5.100M19 3.500V8h-4.500"/>', next: '<path d="M9.500 6.500L15 12l-5.500 5.500"/>',
+  song: '<path d="M4 10v4M8 6.500v11M12 4v16M16 7.500v9M20 10.500v3"/>', split: '<path d="M4.500 9v6" style="stroke:var(--c1)"/><path d="M9.500 5v14" style="stroke:var(--c2)"/><path d="M14.500 7.500v9" style="stroke:var(--c3)"/><path d="M19.500 4v16" style="stroke:var(--c4)"/>',
+  music: '<path d="M9 17.500V6.500l10-2v11"/><circle cx="6.500" cy="17.500" r="2.500"/><circle cx="16.500" cy="15.500" r="2.500"/>', mic: '<rect x="9" y="3.500" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v2.500"/>',
+  bass: '<path d="M11.300 11.800a4.800 4.800 0 1 0 1.700 1.600L19 6.500"/><path d="M17 4.200l3 3"/><circle cx="8.700" cy="16" r="1"/>', drum: '<ellipse cx="12" cy="11" rx="8" ry="3.200"/><path d="M4 11v5.500c0 1.800 3.600 3.200 8 3.200s8-1.400 8-3.200V11M10 8L5 3.500M14 8l5-4.500"/>', warn: '<circle cx="12" cy="12" r="8.500"/><path d="M12 7.800v5M12 16v.1"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.700 0l3-3A4 4 0 0 0 13 5.300l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3A4 4 0 0 0 11 18.700l1-1"/>',
   down: '<path d="M12 4v11M7.500 10.800L12 15.300l4.500-4.500M5 19.500h14"/>', done: '<circle cx="12" cy="12" r="8.500"/><path d="M8.300 12.200l2.600 2.600 4.900-5.300"/>', all: '<path d="M8.500 6.500H20M8.500 12H20M8.500 17.500H20M4.200 6.500h.1M4.200 12h.1M4.200 17.500h.1"/>',
   check: '<path d="M5.500 12.500l4.300 4.300 8.700-9.500" stroke-width="2.400"/>', dots: '<path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.600"/>', find: '<circle cx="11" cy="11" r="6"/><path d="M15.500 15.500L20 20"/>',
@@ -578,7 +581,7 @@ function choose(f) {
   setSpec({ format: f, vcodec: undefined, acodec: undefined, vid: undefined, aid: undefined, abit: undefined, split: kindOf(f) === "extra" ? undefined : spec.split });
   if (single() && ((f === "jpg") !== (was === "jpg") || open !== songOpen(single()))) drawStage(); else if (open) drawSong();
 }
-const applyPreset = (p) => { spec = { ...p.spec }; setSpec({}); };
+const applyPreset = (p) => { const { stem, best } = spec; spec = { ...(stem && kindOf(p.spec.format) === "audio" ? { stem, best } : {}), ...p.spec }; setSpec({}); };
 
 /** The clip's name and the few facts that help someone choose. */
 function heading(d) {
@@ -598,7 +601,7 @@ function drawMake() {
   const press = (on) => String(!!on), sets = [];
   // the formats, each with what it is for and what it will weigh
   const names = Object.keys(FMT[kind]), few = names.slice(0, SHOWN), list = allFormats || !few.includes(fmt) ? names : few;
-  sets.push(h("section", {}, seg("kind", KINDS, kind, (k) => choose(perKind[k]), "ประเภทไฟล์"),
+  sets.push(h("section", {}, seg("kind", KINDS, kind, (k) => choose(perKind[k]), "ประเภทไฟล์"), kind === "audio" && apart(setSpec),
     h("div.formats", { "data-k": kind, role: "group", "aria-label": "แบบไฟล์", style: { "--at": list.indexOf(fmt) } }, h("div.mark"), list.map((f) => { const size = d && kind !== "extra" ? plan(f === fmt ? spec : { format: f, quality: spec.quality, stem: spec.stem }).size : 0;
       return h("button", { "data-k": f, "aria-pressed": press(f === fmt), onclick: () => choose(f) }, icon("check"), h("b", {}, label(f)), h("span", {}, FMT[kind][f]), h("small", {}, bytes(size))); }),
       list.length < names.length && h("button.rest", { "data-k": "rest", onclick: () => { allFormats = true; drawMake(); } }, `แบบอื่นอีก ${names.length - list.length} แบบ`))));
@@ -611,7 +614,6 @@ function drawMake() {
     const all = spec.quality && !qs.slice(d ? 1 : 0).includes(spec.quality) ? [...qs, spec.quality].sort((a, b) => b - a) : qs, top = d ? all[0] : 0;
     sets.push(h("section", { "data-k": "res" }, h("h2", {}, "ความละเอียด"), h("div.chips", { id: "quality", role: "group", "aria-label": "ความละเอียด" }, [0, ...all.filter((q) => q !== top)].map((q) => h("button", { "data-k": "q" + q, "aria-pressed": press((spec.quality || 0) === q), onclick: () => setSpec({ quality: q, vid: undefined }) }, q ? qName(q) : d && top ? qName(top) : "ชัดสุด")))));
   }
-  if (kind === "audio") sets.push(apart(setSpec));
   rows.push(h("label", {}, h("h2", {}, "โปรเจกต์"), h("input", { id: "project", list: "projects", placeholder: "ตั้งชื่อเพื่อแยกโฟลเดอร์", autocomplete: "off", spellcheck: "false", maxlength: "80", value: S.settings.project || "", onchange: (e) => save({ project: e.target.value }), onkeydown: (e) => { if (e.key === "Enter") e.target.blur(); } })), h("datalist", { id: "projects" }, (S.settings.projects || []).map((p) => h("option", { value: p }))));
   sets.push(h("section.name", {}, rows));
   const more = kind === "extra" ? subs : [kind === "audio" && !d && tick("BPM และคีย์", songOnMany()?.on ?? picked().some((t) => t.data?.beat), () => { song.many = !(song.many ?? picked().some((t) => t.data?.beat)); drawMake(); }, "หา BPM และคีย์ของทุกเพลง แล้วใส่ในชื่อไฟล์"), subs, tick("ภาพปก", spec.cover, () => setSpec({ cover: spec.cover ? undefined : true })), d && d.chapters.length > 1 && tick(`แยก ${d.chapters.length} ตอน`, spec.split, () => setSpec({ split: spec.split ? undefined : true }), "ได้หนึ่งไฟล์ต่อหนึ่งตอน")];
@@ -741,14 +743,32 @@ const stemsIn = (stem) => { const said = (stem || "").replace("both", "music+voi
 const stemOf = (sp) => (kindOf(sp.format) === "audio" && !S.separator?.no && !(here === "conv" && joins()) ? stemsIn(sp.stem) : []);
 /** What this computer would do for these parts: the music is what the voice leaves. */
 const stemPlan = (sp) => { const k = stemsIn(sp.stem), need = ["voice", "bass", "drums"].filter((x) => k.includes(x) || (x === "voice" && k.includes("music"))); return S.separator?.plans?.[(sp.best && !S.separator.best ? "best:" : "") + need.join("+")] || {}; };
+const SOUND = { music: ["music", 1, "ดนตรีทั้งหมด ไม่มีเสียงร้อง"], voice: ["mic", 3, "เสียงร้องอย่างเดียว"], bass: ["bass", 2, "เบสอย่างเดียว"], drums: ["drum", 4, "กลองอย่างเดียว"] };
+let stemWas = "music+voice";  // what was chosen the last time the separator was on
+/** The sound of each part as a line that runs on for ever: two equal halves, slid along by half. Strands of React Bits is the idea; drawn once here, so nothing is worked out while it moves. */
+const strand = (() => {
+  const wave = { bass: (u) => 0.85 * Math.sin(4 * Math.PI * u), music: (u) => 0.5 * Math.sin(6 * Math.PI * u + 1) + 0.32 * Math.sin(14 * Math.PI * u), voice: (u) => Math.sin(26 * Math.PI * u) * (0.12 + 0.78 * Math.sin(2 * Math.PI * u) ** 2), drums: (u) => { const t = (u * 6) % 1; return 1.15 * Math.exp(-5.5 * t) * Math.sin(9 * Math.PI * t) * (Math.floor(u * 6) % 2 ? 0.6 : 1); } }, made = {};
+  return (k) => { if (!made[k]) { let d = ""; for (let i = 0; i <= 480; i++) d += (i ? "L" : "M") + (i * 1.25).toFixed(1) + " " + (24 - 19 * wave[k]((i % 240) / 240)).toFixed(1); made[k] = `<svg viewBox="0 0 600 48" preserveAspectRatio="none" fill="none" stroke="currentColor" stroke-linejoin="round"><path d="${d}" stroke-width="7" opacity=".16"/><path d="${d}" stroke-width="1.800"/></svg>`; } const i = document.createElement("i"); i.dataset.k = k; i.innerHTML = made[k]; return i; };
+})();
+/** The whole song, or the song in its parts. */
 const apart = (set) => {
   if (S.separator?.no) return false;
-  const on = stemsIn(spec.stem), flip = (k) => set({ stem: Object.keys(STEMS).filter((x) => on.includes(x) !== (x === k)).join("+") || undefined }), why = S.separator?.best;
-  return h("section", { "data-k": "stem" }, h("h2", {}, "แยกเสียง ", h("small", {}, "เลือกได้หลายอย่าง")), h("div.chips.even.many", { id: "stem", role: "group", "aria-label": "แยกเสียง", style: { "--n": 2 } },
-    Object.entries(STEMS).map(([k, name]) => h("button", { "data-k": "s-" + k, "aria-pressed": String(on.includes(k)), onclick: () => flip(k) }, icon("check"), name))),
-    on.length > 0 && seg("best", [["", "คุณภาพปกติ"], ["1", "คุณภาพสูงสุด"]], spec.best && !why ? "1" : "", (v) => v && why ? toast(`คุณภาพสูงสุด${why}`) : set({ best: v ? true : undefined }), "คุณภาพการแยก"),
-    on.length > 0 && why && h("p.dim.why", {}, `คุณภาพสูงสุด${why}`));
+  const on = stemsIn(spec.stem), open = on.length > 0, shown = open ? on : stemsIn(stemWas), why = S.separator?.best, verb = here === "conv" ? "แปลงปกติ" : "โหลดปกติ";
+  const flip = (k) => { const next = Object.keys(STEMS).filter((x) => on.includes(x) !== (x === k)); next.length ? set({ stem: next.join("+") }) : toast("เลือกไว้อย่างน้อยหนึ่งเสียง"); }, colour = (k) => ({ "--c": `var(--c${SOUND[k][1]})` });
+  const way = (split, n, name, more) => h("button", { "data-k": split ? "split" : "whole", "aria-pressed": String(split === open), "aria-expanded": split && String(open), onclick: () => { if (split === open) return; if (open) stemWas = spec.stem; set({ stem: split ? stemWas : undefined }); } }, icon(n), h("b", {}, name), h("span", {}, more));
+  return h("div.apart" + (open ? ".on" : ""), { "data-k": "stem" }, h("div.ways", { role: "group", "aria-label": "โหลดทั้งเพลงหรือแยกเสียง" }, way(false, "song", verb, "ครบทั้งเพลง"), way(true, "split", "แยกเสียง", "เลือกเฉพาะเสียง")),
+    h("div.fold", {}, h("div.in", {}, h("div.split", {}, h("div.strands", { "aria-hidden": "true" }, Object.keys(STEMS).map((k) => { const s = strand(k); s.className = shown.includes(k) ? "s on" : "s"; for (const [p, v] of Object.entries(colour(k))) s.style.setProperty(p, v); return s; })),
+      h("div.parts", { id: "stem", role: "group", "aria-label": "เสียงที่ต้องการ เลือกได้หลายอย่าง" }, Object.entries(STEMS).map(([k, name]) => h("button", { "data-k": "s-" + k, "aria-pressed": String(shown.includes(k)), title: SOUND[k][2], style: colour(k), onclick: () => flip(k) }, icon(SOUND[k][0]), name))),
+      seg("best", [["", "คุณภาพปกติ"], ["1", "คุณภาพสูงสุด"]], spec.best && !why ? "1" : "", (v) => v && why ? toast(`คุณภาพสูงสุด${why}`) : set({ best: v ? true : undefined }), "คุณภาพการแยก"), why && h("p.dim.why", {}, `คุณภาพสูงสุด${why}`)))));
 };
+/** Border Glow of React Bits: the edge of the card lights up where the pointer is near it. */
+let glowing = null;
+addEventListener("pointermove", (e) => {
+  const el = e.target.closest?.(".split"); if (glowing && glowing !== el) glowing.style.setProperty("--near", 0);
+  glowing = el; if (!el || calm.matches) return;
+  const r = el.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * 2 - 1, y = (e.clientY - r.top) / r.height * 2 - 1;
+  el.style.setProperty("--turn", (Math.atan2(y * r.height, x * r.width) * 180 / Math.PI + 90).toFixed(1) + "deg"); el.style.setProperty("--near", Math.max(0, (Math.max(Math.abs(x), Math.abs(y)) - .35) / .65).toFixed(2));
+}, { passive: true });
 /** What a separated sound weighs: always made anew. */
 const stemSize = (sp, len) => len * ({ wav: 6 * 48000, aiff: 6 * 48000, flac: 3.6 * 48000, alac: 3.7 * 48000, orig: 8 * 48000 }[sp.format] ?? (sp.abit || (sp.format === "opus" ? 192 : sp.format === "ogg" ? 256 : 320)) * 125) * stemsIn(sp.stem).length * (sp.depth && ["wav", "aiff", "flac", "alac"].includes(sp.format) ? sp.depth / 24 : 1) * (sp.rate ? sp.rate / 48000 : 1);
 const stemName = (stem) => { const k = stemsIn(stem).map((x) => STEMS[x]); return k.length > 2 ? `เสียงแยก ${k.length} ไฟล์` : k.join(" + "); };
@@ -799,7 +819,7 @@ function plan(sp, d = single(), cut = trim) {
   return { size, line, note, quick, bad };
 }
 function drawWill() {
-  const will = $("will"), btn = $("goBtn"); if (!will) return;
+  const will = $("will"), btn = $("goBtn"); if (!will) return; btn.parentElement.classList.toggle("apart", stemOf(spec).length > 0);
   if (here === "conv") return drawIntoWill(will, btn);
   const n = picked().length, loading = tray.some((t) => t.loading); btn.disabled = !n || loading;
   btn.replaceChildren(loading ? "กำลังอ่านลิงก์" : stemOf(spec).length && !(tray.length > 1) ? `ดาวน์โหลด ${stemName(spec.stem)}`.replace("ด เ", "ดเ") : `ดาวน์โหลด ${label(spec.format)}` + (tray.length > 1 ? ` ${n} ไฟล์` : ""));
@@ -913,7 +933,7 @@ function drawInto() {
   const mine = [...JOBS, ...(S.settings.convPresets || [])], same = (p) => SAME.every((k) => (p.spec[k] || 0) === (spec[k] || 0));
   if (can.includes("video")) sets.push(h("section", { "data-k": "jobs" }, h("h2", {}, "เอาไปทำอะไร"), h("div.chips.even", { role: "group", "aria-label": "เอาไปทำอะไร", style: { "--n": 2 } }, mine.map((p) => chip(p.name, p.name, same(p), () => { const { join } = spec, next = { ...p.spec, join }; for (const k in spec) if (!(k in next)) next[k] = undefined; setInto(next); })))));
   const names = Object.keys(INTO[kind]).filter((f) => !(images && f === "gif")), few = names.slice(0, SHOWN), list = allFormats || !few.includes(fmt) ? names : few;
-  sets.push(h("section", {}, can.length > 1 && seg("kind", INTO_KINDS.filter(([k]) => can.includes(k)), kind, (k) => chooseInto(images && perKind[k] === "gif" ? "jpg" : perKind[k]), "ประเภทไฟล์"),
+  sets.push(h("section", {}, can.length > 1 && seg("kind", INTO_KINDS.filter(([k]) => can.includes(k)), kind, (k) => chooseInto(images && perKind[k] === "gif" ? "jpg" : perKind[k]), "ประเภทไฟล์"), kind === "audio" && !joins() && apart(setInto),
     h("div.formats", { "data-k": kind, role: "group", "aria-label": "แบบไฟล์", style: { "--at": list.indexOf(fmt) } }, h("div.mark"), list.map((f) => h("button", { "data-k": f, "aria-pressed": press(f === fmt), onclick: () => chooseInto(f) }, icon("check"), h("b", {}, label(f)), h("span", {}, INTO[kind][f]), h("small", {}, bytes(whole(f === fmt ? spec : { format: f, quality: spec.quality, shape: spec.shape, stem: spec.stem }).size)))),
       list.length < names.length && h("button.rest", { "data-k": "rest", onclick: () => { allFormats = true; drawMake(); } }, `แบบอื่นอีก ${names.length - list.length} แบบ`))));
   if (kind !== "audio") {
@@ -925,7 +945,6 @@ function drawInto() {
   }
   if (["mp4", "hevc", "webm"].includes(fmt)) sets.push(h("section", { "data-k": "size" }, h("h2", {}, "คุณภาพ"), h("div.chips.even", { id: "size", role: "group", "aria-label": "คุณภาพ", style: { "--n": fmt === "webm" ? 2 : 3 } }, chip("best", "ชัดที่สุด", !spec.size, () => setInto({ size: undefined, mb: undefined })), chip("small", "ไฟล์เล็กลง", spec.size === "small", () => setInto({ size: "small", mb: undefined, vbit: undefined })), fmt !== "webm" && chip("mb", "กำหนดขนาด", spec.size === "mb", () => { setInto({ size: "mb", mb: spec.mb || 25, vbit: undefined }); $("mb")?.select(); })),
     spec.size === "mb" && h("label.unit", {}, "ไม่เกิน", h("input", { id: "mb", inputmode: "decimal", autocomplete: "off", value: String(spec.mb || 25), onkeydown: (e) => { if (e.key === "Enter") e.target.blur(); }, onchange: (e) => { const v = Number(e.target.value.replace(",", ".")); setInto({ mb: v > 0 && v < 1e6 ? v : spec.mb }); } }), rows.length > 1 && !joins() ? "MB ต่อไฟล์" : "MB")));
-  if (kind === "audio" && !joins()) sets.push(apart(setInto));
   const tick = (name, on, fn, tip) => h("label.tick", { "data-k": name, title: tip }, h("input", { type: "checkbox", checked: !!on, onchange: fn }), name), heard = rows.some((t) => t.data.hasAudio);
   const more = [kind !== "still" && heard && tick("ปรับเสียงให้ดังพอดี", spec.loud, () => setInto({ loud: spec.loud ? undefined : -14, mute: undefined }), "ทุกไฟล์ดังเท่ากันตามมาตรฐาน YouTube, TikTok และ Spotify โดยไม่บีบเสียง"), kind === "video" && heard && tick("ตัดเสียงออก", spec.mute, () => setInto({ mute: spec.mute ? undefined : true, loud: undefined })), kind !== "still" && tray.length > 1 && tick("รวมเป็นไฟล์เดียว", spec.join, () => setInto({ join: spec.join ? undefined : true }), "ต่อกันตามลำดับในรายการ")].filter(Boolean);
   if (more.length) sets.push(h("section.wide", { "data-k": "more" }, h("h2", {}, kind === "video" ? "เสียงและการรวม" : "เสียง"), h("div.ticks", {}, more)));
@@ -1104,7 +1123,7 @@ function card(j) {
   const grab = S.native && st === "done" ? (e) => { dragged = false; if (e.button || e.target.closest(".acts")) return; const x = e.clientX, y = e.clientY, off = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", off); };
     const mv = (m) => { if (Math.hypot(m.clientX - x, m.clientY - y) > 7) { off(); dragged = true; api("drag", { id: j.id }).then(() => dispatchEvent(new PointerEvent("pointerup"))); } }; addEventListener("pointermove", mv); addEventListener("pointerup", off); } : null, tip = S.native ? "เปิดไฟล์ หรือลากไปวางในโปรแกรมอื่น" : "เปิดไฟล์";
   const face = [...thumb.childNodes], meter = ["running", "paused"].includes(st) && h("div.meter", { role: "progressbar", "aria-label": j.title, "aria-valuemin": "0", "aria-valuemax": "100" }, h("div"));
-  return h("div.clip." + st, { role: "row", "data-id": j.id, "aria-selected": String(cur === j.id), onpointerdown: grab, onclick: (e) => { if (!e.target.closest("button")) { select(j.id); $("list").focus({ preventScroll: true }); } }, ondblclick: (e) => { if (!e.target.closest("button")) openFile(now()); },
+  return h("div.clip." + st + (j.spec.stem ? ".parted" : ""), { role: "row", "data-id": j.id, "aria-selected": String(cur === j.id), onpointerdown: grab, onclick: (e) => { if (!e.target.closest("button")) { select(j.id); $("list").focus({ preventScroll: true }); } }, ondblclick: (e) => { if (!e.target.closest("button")) openFile(now()); },
     oncontextmenu: (e) => { e.preventDefault(); select(j.id); menu(e.clientX, e.clientY, choices(now())); } },
     st === "done" ? h("button.thumb", { "aria-label": tip, title: tip, tabindex: "-1", onclick: (e) => (!dragged || !e.detail) && openFile(now()) }, face, h("span.go1", {}, icon("play"))) : thumb, meter,
     h("div.t.cut1", { role: "gridcell", title: j.title }, j.title), sub, h("div.acts", { role: "gridcell" }, acts));
