@@ -211,24 +211,33 @@ def separator(g, path, few):
     steps = [1, *s["strides"]]
     hints = [hint(i, k) for i, k in enumerate(steps)]
 
-    def spectral(x, p, n, m, parts):
-        """n places ask m others, in each of T frames."""
-        q = g.op("Mul", g.weight(p + ".queries"), g.const((sd // sh) ** -.5))
-
-        def one(x):
-            y = g.linear(g.rms(x, p + ".norm", 1e-6), p + ".key_value")
-            y = g.turn(g.shape(y, -1, m, 2 * sh, sd // sh), 0, 2, 1, 3)
-            y = g.shape(y, -1, sh, 2, m, sd // sh)
-            k, v = (g.op("Squeeze", a, g.const([2])) for a in g.op("Split", y, g.const([1, 1]), out=2, axis=2))
-            y = g.turn(g.look(q, k, v, g.weight(p + ".bias")), 0, 2, 1, 3)
-            y = g.linear(g.shape(y, -1, n, sd), p + ".out")
-            a, b = g.op("Split", g.linear(g.rms(y, p + ".feed_forward_norm", 1e-6), p + ".feed_forward_in"), g.const([2 * sd] * 2), out=2, axis=-1)
-            return g.op("Add", y, g.linear(g.op("Mul", a, g.silu(b)), p + ".feed_forward_out"))
-        return g.parts([x], T, parts, one)
-
-    def conv(x, p):  # frames, places, width
+    def conv(x, p, top=1, bottom=1):  # frames, places, width
         x = g.op("Unsqueeze", g.turn(x, 2, 0, 1), g.const([0]))
-        return g.op("Squeeze", g.op("Conv", x, g.weight(p + ".weight"), g.weight(p + ".bias"), pads=[1] * 4, kernel_shape=[3, 3]), g.const([0]))
+        return g.op("Squeeze", g.op("Conv", x, g.weight(p + ".weight"), g.weight(p + ".bias"), pads=[top, 1, bottom, 1], kernel_shape=[3, 3]), g.const([0]))
+
+    def spectral(x, p, n, m):
+        """n places ask m others, in each frame."""
+        q = g.op("Mul", g.weight(p + ".queries"), g.const((sd // sh) ** -.5))
+        y = g.linear(g.rms(x, p + ".norm", 1e-6), p + ".key_value")
+        y = g.turn(g.shape(y, -1, m, 2 * sh, sd // sh), 0, 2, 1, 3)
+        y = g.shape(y, -1, sh, 2, m, sd // sh)
+        k, v = (g.op("Squeeze", a, g.const([2])) for a in g.op("Split", y, g.const([1, 1]), out=2, axis=2))
+        y = g.turn(g.look(q, k, v, g.weight(p + ".bias")), 0, 2, 1, 3)
+        y = g.linear(g.shape(y, -1, n, sd), p + ".out")
+        a, b = g.op("Split", g.linear(g.rms(y, p + ".feed_forward_norm", 1e-6), p + ".feed_forward_in"), g.const([2 * sd] * 2), out=2, axis=-1)
+        return g.op("Add", y, g.linear(g.op("Mul", a, g.silu(b)), p + ".feed_forward_out"))
+
+    def framed(x, axis, to, do):
+        """With every pitch open a song is wide: a few frames at a time, each with its neighbours, since the convolutions look one frame to either side."""
+        out = []
+        for part in np.array_split(np.arange(T), few * 4):
+            a, b = int(part[0]), int(part[-1]) + 1
+            y = g.op("Slice", x, g.const([max(a - 1, 0)]), g.const([min(b + 1, T)]), g.const([axis]))
+            out.append(do(y, int(a == 0), int(b == T)))
+        return g.op("Concat", *out, axis=to)
+
+    def level(x, p):
+        return g.parts([x], T, few, lambda x: g.rms(x, p, 1e-6))
 
     def block(x, p, n, many, parts):
         angles = np.outer(np.arange(n), 10000. ** -(np.arange(0, HD, 2) / HD))
@@ -252,13 +261,13 @@ def separator(g, path, few):
             y = g.gelu(g.linear(g.rms(x, p + "feed_forward.0", 0), p + "feed_forward.1"))
             return g.rms(g.op("Add", x, g.linear(y, p + "feed_forward.3")), p + "norm", 0)
         x = g.op("Add", x, g.parts([x], many, parts, attend))
-        return g.parts([x], many, max(1, parts // 2), feed)
+        return g.parts([x], many, parts, feed)
 
-    x = g.cast("spectrum", g.t)
-    x = g.op("Squeeze", g.op("Conv", g.op("Unsqueeze", x, g.const([0])), g.weight("s.encoder.conv_in.weight"), g.weight("s.encoder.conv_in.bias"), pads=[1] * 4, kernel_shape=[3, 3]), g.const([0]))
-    x = g.rms(g.turn(x, 1, 2, 0), "s.encoder.norm_in", 1e-6)
-    x = spectral(x, "s.encoder.attention", B, F, few * 2)
-    x = g.rms(g.turn(conv(x, "s.encoder.conv_out"), 1, 2, 0), "s.encoder.norm_out", 1e-6)
+    def opening(x, top, bottom):
+        x = g.op("Conv", g.op("Unsqueeze", x, g.const([0])), g.weight("s.encoder.conv_in.weight"), g.weight("s.encoder.conv_in.bias"), pads=[top, 1, bottom, 1], kernel_shape=[3, 3])
+        return spectral(g.rms(g.turn(g.op("Squeeze", x, g.const([0])), 1, 2, 0), "s.encoder.norm_in", 1e-6), "s.encoder.attention", B, F)
+    x = framed(g.cast("spectrum", g.t), 1, 0, opening)
+    x = level(g.turn(conv(x, "s.encoder.conv_out"), 1, 2, 0), "s.encoder.norm_out")
     if s["turns"]:
         x = g.op("Add", x, g.cast("turn", g.t))
     x = g.op("Add", x, hints[0])
@@ -277,7 +286,7 @@ def separator(g, path, few):
         x = g.turn(block(g.turn(x, 1, 0, 2), f"s.layers.{i}.time.", n, B, max(2, few * n // T * 2)), 1, 0, 2)
         x = g.op("Add", block(x, f"s.layers.{i}.band.", B, n, max(1, few * n // T)), hints[i + 1])
     x = g.turn(conv(x, "s.decoder.conv_in"), 1, 2, 0)
-    x = conv(spectral(x, "s.decoder.attention", F, B, few * 2), "s.decoder.conv_out")
+    x = framed(x, 0, 1, lambda x, top, bottom: conv(spectral(x, "s.decoder.attention", F, B), "s.decoder.conv_out", top, bottom))
     g.save(path, [H.make_tensor_value_info("spectrum", TP.FLOAT, [4 * came, T, F]), *([H.make_tensor_value_info("turn", TP.FLOAT, [1, 1, D])] if s["turns"] else []),
                   H.make_tensor_value_info("heard", TP.FLOAT, [s["layers"], STEPS, HEARD])], x, "mask")
 
