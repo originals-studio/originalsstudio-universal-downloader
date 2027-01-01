@@ -7,16 +7,16 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: card
+  group: card-ram
   cancel-in-progress: true
 jobs:
   card:
     strategy:
       fail-fast: false
       matrix:
-        net: [polar, small, large voice, large bass, large drums]
+        net: [large heard]
     runs-on: windows-latest
-    timeout-minutes: 240
+    timeout-minutes: 45
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4

@@ -41,7 +41,7 @@ int wmain(int, wchar_t** a) {
         const char* how = getenv("HOW"); std::string h = how ? how : "alone";  // as the program does
         if (h == "alone") o.AddConfigEntry("ep.dml.disable_graph_fusion", "1");
         if (h == "plain") o.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
-        Ort::Session s(env, a[1], o);
+        { Ort::Session s(env, a[1], o);
         memory("opened");
         Ort::AllocatorWithDefaultOptions mem;
         std::vector<Ort::AllocatedStringPtr> kept; std::vector<const char*> names;
@@ -65,5 +65,7 @@ int wmain(int, wchar_t** a) {
             size_t size = about.GetElementCount() * (about.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 ? 2 : 4);
             std::ofstream(std::wstring(a[3]) + L"." + std::to_wstring(k), std::ios::binary).write((const char*)y[k].GetTensorRawData(), size);
         }
+        }
+        memory("closed");  // what the next network finds
     } catch (const std::exception& e) { memory("failed"); printf("%.300s\n", e.what()); return 3; }
 }
