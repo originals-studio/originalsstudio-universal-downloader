@@ -50,7 +50,7 @@ jobs:
           export PATH="$H/bin:$PATH" OL_MEDIA="$RUNNER_TEMP/media" PY="$H/venv/bin/python"
           ffmpeg -version | head -1
           bash tests/make_media.sh "$OL_MEDIA"
-          "$PY" -m pytest -q -n 3 --tb=short -p no:cacheprovider tests/test_local.py tests/test_engine.py
+          "$PY" -m pytest -q -n 3 --tb=short -o faulthandler_timeout=240 -p no:cacheprovider tests/test_local.py tests/test_engine.py
 
   separator:  # taking a song apart
     strategy:
