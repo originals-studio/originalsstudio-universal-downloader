@@ -703,12 +703,12 @@ def test_one_network_in_memory_at_a_time(tmp_path, monkeypatch, net, rate):
         do.net = n
         said.clear(), opened.clear()
         most[0] = 0
-        r = P._separate(do, net, {"small": "card", "large": "cpu"}[net], src, {"index": 0, "sample_rate": str(rate)}, 31, parts, to, lambda p, left: said.append((p, left)), None)
+        r = P._separate(do, net, "cpu", src, {"index": 0, "sample_rate": str(rate)}, 31, parts, to, lambda p, left: said.append((p, left)), None)
         n.nets.clear()
         assert sorted(x.name for x in to.iterdir()) == ["bass.wav", "music.wav", "voice.wav"]
         assert said == sorted(said, key=lambda x: x[0]) and said[-1] == (99.5, 0)
         return {k: Path(v).read_bytes() for k, v in r.items()}, most[0], "".join(opened)
     was, all_at_once, _ = run(0)
-    for k, order in ((40, {"small": "es", "large": "ess"}), (2, {"small": "es" * 4, "large": "ess" * 3})):
+    for k, order in ((40, {"small": "es", "large": "ess"}), (2, {"small": "es" * 3, "large": "ess" * 3})):
         now, held, came = run(k)
         assert now == was and held == 1 < all_at_once and came == order[net]

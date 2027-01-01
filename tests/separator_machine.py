@@ -70,7 +70,7 @@ print(p.stderr[-1500:], f"{time.time() - t:.0f} s")
 check("the four parts", bool(said) and said[-1]["ev"] == "result", "" if said and said[-1]["ev"] == "result" else said[-1:])
 if said and said[-1]["ev"] == "result":
     got = [read(f["path"]) for f in said[-1]["value"]["files"]]
-    check("all heard, as long as the song", len(got) == 4 and all(g.shape == x.shape and np.abs(g).max() > 0.01 for g in got), [(g.shape, float(np.abs(g).max())) for g in got])
+    check("the three that play are heard, and no voice where nobody sings", len(got) == 4 and all(g.shape == x.shape and (np.abs(g).max() > 0.01) == (k > 0) for k, g in enumerate(got)), [(g.shape, float(np.abs(g).max())) for g in got])
     check("together the song again", np.abs(sum(got) - read(song)).max() < 1e-4)
     check("one network after the other", " pieces at a time" in p.stderr and "no pieces at a time" not in p.stderr.split("small on")[-1])
 

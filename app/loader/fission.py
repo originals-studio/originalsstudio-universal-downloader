@@ -259,7 +259,7 @@ class Net:
             m = net({"spectrum": given(z), "turn": self.turn[part][k], "heard": heard}).reshape(2, 2, 2, 2, FRAMES, BINS)
             y = sound(((m[0] + 1j * m[1]) * z[None]).sum(1))
             y += (x - y.sum(0)) / 2
-            if k == self.turns - 1 or np.sqrt((y[0] ** 2).mean()) < QUIET * np.sqrt((x ** 2).mean()):
+            if k == self.turns - 1 or part != "voice" and np.sqrt((y[0] ** 2).mean()) < QUIET * np.sqrt((x ** 2).mean()):
                 return y[0]
             z = spectrum(y)
 
