@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        net: [polar, small, large]
+        net: [polar, small, large voice, large bass, large drums]
     runs-on: windows-latest
     timeout-minutes: 240
     defaults: { run: { shell: bash } }
@@ -35,5 +35,5 @@ jobs:
           python tests/dml_stand_in.py make
           timeout 900 standin/run.exe standin/gpu.onnx standin/in standin/out
           python tests/dml_stand_in.py compare
-      - if: matrix.net == 'small' || matrix.net == 'large'
+      - if: matrix.net != 'polar'
         run: python tests/dml_stand_in.py fission ${{ matrix.net }}

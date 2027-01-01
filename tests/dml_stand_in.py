@@ -1,4 +1,4 @@
-"""Compares the graph for graphics cards, run by DirectML on Windows' software card, with the processor's answer.  python tests/dml_stand_in.py make | probe NODES | steps | compare | fission small|large"""
+"""Compares the graph for graphics cards, run by DirectML on Windows' software card, with the processor's answer.  python tests/dml_stand_in.py make | probe NODES | steps | compare | fission small|large [PART]"""
 import subprocess
 import sys
 import urllib.request
@@ -24,12 +24,14 @@ elif sys.argv[1] == "fission":  # Meta's networks, whole: the program's own step
     import json
     import time
     from loader import fission as F
-    net, parts = sys.argv[2], ["voice"] if sys.argv[2] == "large" else list(P.PACKS)
-    for f in P.files(net, parts):
+    net, parts = sys.argv[2], sys.argv[3:] or (["voice"] if sys.argv[2] == "large" else list(P.PACKS))
+    for f in ["large-e.bin"] if parts == ["heard"] else P.files(net, parts):
         P.fetch(f, lambda p: None)
     lib = P.fetch("win", lambda p: None)
     for f in lib.rglob("DirectML.dll"):
         (D / "DirectML.dll").write_bytes(f.read_bytes())
+
+    card, cpu = {}, {}
 
     def on_card(graph):
         def run(d):
@@ -38,13 +40,42 @@ elif sys.argv[1] == "fission":  # Meta's networks, whole: the program's own step
             t = time.time()
             subprocess.check_call([str(D.absolute() / "run.exe"), str(graph), str(D / "in"), str(D / "out")])
             print(graph.name, f"{time.time() - t:.0f} s", flush=True)
-            return np.fromfile(D / "out.0", "<f4")
+            card[graph.name] = np.fromfile(D / "out.0", "<f4")
+            return card[graph.name]
         return run
-    y = F.Net(P.HERE, net == "large", "card", on_card).sing(P.trial()[:, :F.N], parts)
-    known = json.loads((P.NET / "trial-fission.json").read_text())[net]
-    got, known = np.concatenate([P.loud(x) for x in y]), np.array(sum((known[p] for p in parts), []))
+
+    def on_cpu(graph):  # the very same steps
+        def run(d):
+            import onnxruntime as ort
+            o = ort.SessionOptions()
+            o.enable_mem_reuse, o.log_severity_level = False, 3
+            cpu[graph.name] = ort.InferenceSession(str(graph), o, providers=["CPUExecutionProvider"]).run(None, d)[0]
+            return cpu[graph.name]
+        return run
+    db = lambda a, b: round(float(10 * np.log10((a.astype("f8") ** 2).sum() / ((a.astype("f8") - b) ** 2).sum())), 1)
+
+    def side_by_side():
+        for name, a in cpu.items():
+            b = card[name].reshape(a.shape)
+            print(name, "dB", db(a, b), "most", float(np.abs(a - b).max()), "of", float(np.abs(a).max()), "each", [db(u, v) for u, v in zip(a, b)])
+    x = P.trial()[:, :F.N]
+    if parts == ["heard"]:  # the encoder alone
+        F.Net(P.HERE, True, "card", on_card).net("e", "large-e.bin")({"mel": F.mel(x)})
+        sys.path.insert(0, str(lib))
+        F.Net(P.HERE, True, "card", on_cpu).net("e", "large-e.bin")({"mel": F.mel(x)})
+        sys.exit(side_by_side())
+    y = F.Net(P.HERE, net == "large", "card", on_card).sing(x, parts)
+    all_ = json.loads((P.NET / "trial-fission.json").read_text())[net]
+    got, known = np.concatenate([P.loud(a) for a in y]), np.array(sum((all_[p] for p in parts), []))
     like, off = np.corrcoef(got, known)[0, 1], np.abs(got - known).max() / known.max()
-    print("like", like, "off by", off)
+    print("like", like, "off by", off, "or, of the whole song's loudest,", np.abs(got - known).max() / P.loud(x).max(), flush=True)
+    if net == "large":
+        k = np.argsort(-np.abs(got - known))[:12]
+        print("worst (twentieth of 801 frames, band of 64, here, known, in the song):", [(int(i) // 16, int(i) % 16, round(float(got[i]), 4), round(float(known[i]), 4), round(float(P.loud(x)[i]), 4)) for i in k], flush=True)
+        sys.path.insert(0, str(lib))
+        z = F.Net(P.HERE, True, "card", on_cpu).sing(x, parts)
+        print("card against processor, dB: the part", db(z, y), "the song over the difference", round(float(10 * np.log10((x.astype("f8") ** 2).sum() / ((z.astype("f8") - y) ** 2).sum())), 1))
+        side_by_side()
     sys.exit(not (like > 0.999 and off < 0.02))
 elif sys.argv[1] == "probe":  # the graph with more of its steps as answers: the first NODES, or where the blocks end
     import onnx
