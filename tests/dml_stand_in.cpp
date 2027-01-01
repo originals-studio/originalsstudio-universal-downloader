@@ -6,12 +6,10 @@
 #include <wrl/client.h>
 #include <psapi.h>
 #include <DirectML.h>
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <string>
-#include <thread>
 #include <vector>
 #include "onnxruntime_cxx_api.h"
 #include "dml_provider_factory.h"
@@ -43,7 +41,6 @@ int wmain(int, wchar_t** a) {
         const char* how = getenv("HOW"); std::string h = how ? how : "alone";  // as the program does
         if (h == "alone") o.AddConfigEntry("ep.dml.disable_graph_fusion", "1");
         if (h == "plain") o.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
-        if (getenv("WATCH")) o.EnableProfiling(L"standin/steps");
         Ort::Session s(env, a[1], o);
         memory("opened");
         Ort::AllocatorWithDefaultOptions mem;
@@ -60,19 +57,7 @@ int wmain(int, wchar_t** a) {
             in.push_back(Ort::Value::CreateTensor<float>(Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault), x[k].data(), n, shape.data(), shape.size()));
         }
         auto t = std::chrono::steady_clock::now();
-        std::atomic<bool> over{false}; std::thread watch;
-        if (getenv("WATCH")) watch = std::thread([&] {  // memory against the time the profile counts in
-            std::ofstream f("standin/memory.txt");
-            while (!over) {
-                PROCESS_MEMORY_COUNTERS m{}; GetProcessMemoryInfo(GetCurrentProcess(), &m, sizeof m);
-                f << std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now().time_since_epoch()).count() - (long long)(s.GetProfilingStartTimeNs() / 1000) << " " << m.PagefileUsage / 1000000 << "\n";
-                Sleep(4);
-            }
-        });
-        std::vector<Ort::Value> y; std::string wrong;
-        try { y = s.Run(Ort::RunOptions{nullptr}, asks.data(), in.data(), in.size(), names.data(), names.size()); } catch (const std::exception& e) { wrong = e.what(); }
-        over = true; if (watch.joinable()) { watch.join(); s.EndProfilingAllocated(mem); }
-        if (wrong.size()) throw std::runtime_error(wrong);
+        auto y = s.Run(Ort::RunOptions{nullptr}, asks.data(), in.data(), in.size(), names.data(), names.size());
         printf("run %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
         memory("done");
         for (size_t k = 0; k < y.size(); k++) {

@@ -46,49 +46,6 @@ elif sys.argv[1] == "fission":  # Meta's networks, whole: the program's own step
     like, off = np.corrcoef(got, known)[0, 1], np.abs(got - known).max() / known.max()
     print("like", like, "off by", off)
     sys.exit(not (like > 0.999 and off < 0.02))
-elif sys.argv[1] == "memory":  # how much the first steps of a graph need:  memory small-s.onnx 400 800 ...
-    import json
-    import os
-    import onnx
-    from loader import fission as F
-    for f in P.files(sys.argv[2].split("-")[0], ["voice"]):
-        P.fetch(f, lambda p: None)
-    lib = P.fetch("win", lambda p: None)
-    for f in lib.rglob("DirectML.dll"):
-        (D / "DirectML.dll").write_bytes(f.read_bytes())
-    F.Net(P.HERE, sys.argv[2].startswith("large"), "card", lambda g: lambda d: np.zeros(1)).net(sys.argv[2][6], P.files(sys.argv[2].split("-")[0], ["voice"])[-1])
-    for n in map(int, sys.argv[3:]):
-        m = onnx.load(P.HERE / sys.argv[2], load_external_data=False)
-        print("first", n, "of", len(m.graph.node), m.graph.node[min(n, len(m.graph.node)) - 1].op_type, flush=True)
-        del m.graph.node[n:]
-        if n < 1e5:
-            del m.graph.output[:]
-            m.graph.output.append(onnx.helper.make_empty_tensor_value_info(m.graph.node[-1].output[0]))
-        used = {x for k in m.graph.node for x in k.input}
-        for i in [i for i in m.graph.initializer if i.name not in used]:
-            m.graph.initializer.remove(i)
-        for i in [i for i in m.graph.input if i.name not in used]:
-            m.graph.input.remove(i)
-        for i in m.graph.input:
-            np.random.default_rng(0).normal(size=[x.dim_value for x in i.type.tensor_type.shape.dim]).astype("<f4").tofile(D / f"in.{i.name}")
-        onnx.save(m, P.HERE / "part.onnx")
-        for old in D.glob("steps*"):
-            old.unlink()
-        try:
-            subprocess.call([str(D.absolute() / "run.exe"), str(P.HERE / "part.onnx"), str(D / "in"), str(D / "out")], timeout=420, env={**os.environ, "WATCH": "1"})
-        except subprocess.TimeoutExpired:
-            print("too slow")
-        mem = [tuple(map(int, x.split())) for x in (D / "memory.txt").read_text().splitlines() if x.count(" ") == 1]
-        steps = [(e["ts"], e["ts"] + e["dur"], e["name"], e["args"].get("op_name"), e["args"].get("output_type_shape")) for f in D.glob("steps*") for e in json.loads(f.read_text()) if e.get("cat") == "Node" and e["name"].endswith("_kernel_time")]
-        print(len(steps), "steps seen,", len(mem), "looks")
-        kinds, low = {}, mem[0][1] if mem else 0
-        for (t0, a), (t1, b) in zip(mem, mem[1:]):
-            if b > a + 15:
-                there = [s for s in steps if s[1] >= t0 and s[0] <= t1]
-                for s in there:
-                    kinds[s[3]] = kinds.get(s[3], 0) + (b - a) / len(there)
-                print(f"{t0 / 1e6:.2f} s {a} -> {b} MB", *(f"{s[2][:-12]} {json.dumps(s[4])}" for s in there[:3]), len(there))
-        print({k: round(v) for k, v in sorted(kinds.items(), key=lambda x: -x[1])}, flush=True)
 elif sys.argv[1] == "probe":  # the graph with more of its steps as answers: the first NODES, or where the blocks end
     import onnx
     m = onnx.load(D / sys.argv[3], load_external_data=False)

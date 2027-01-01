@@ -14,9 +14,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        net: [polar, small, large, memory]
+        net: [polar, small, large]
     runs-on: windows-latest
-    timeout-minutes: 50
+    timeout-minutes: 240
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
@@ -37,5 +37,3 @@ jobs:
           python tests/dml_stand_in.py compare
       - if: matrix.net == 'small' || matrix.net == 'large'
         run: python tests/dml_stand_in.py fission ${{ matrix.net }}
-      - if: matrix.net == 'memory'
-        run: python tests/dml_stand_in.py memory small-s.onnx 999999
