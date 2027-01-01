@@ -1054,8 +1054,10 @@ function drawList() {
   const list = $("list"), keep = new Set(rows.map((j) => j.id));
   for (const [id, c] of cards) if (!keep.has(id)) { c.el.remove(); cards.delete(id); }
   if (!keep.has(cur)) cur = null;
-  list.querySelector(".none")?.remove(); list.querySelector(".further")?.remove();
-  if (!rows.length && home) list.append(h("div.none", { role: "row" }, h("span", { role: "gridcell" }, !S.jobs.length ? "ไฟล์ที่โหลดและแปลงจะมาอยู่ที่นี่" : query ? findLinks($("search").value).length ? "นี่คือลิงก์ กด Enter เพื่อโหลด" : `ไม่พบ “${$("search").value.trim()}” ลองพิมพ์แค่บางคำ` : nav === "queue" ? "ไม่มีไฟล์ที่กำลังทำ" : "ยังไม่มีไฟล์ที่เสร็จ")));
+  const bare = home && !S.jobs.length, told = bare && list.querySelector(".none.bare"); document.body.toggleAttribute("data-bare", bare);
+  if (!told) list.querySelector(".none")?.remove(); list.querySelector(".further")?.remove();
+  if (bare) told || list.append(h("div.none.bare", { role: "row" }, h("div.begin", { role: "gridcell" }, h("h2", {}, "ยังไม่มีไฟล์"), h("p", {}, "ไฟล์ที่โหลดและแปลงจะมาอยู่ที่นี่"), h("div", {}, h("button.main", { onclick: () => { turn("clip"); show(); } }, "โหลดคลิป"), h("button.soft", { onclick: () => { turn("conv"); show(); } }, "แปลงไฟล์")))));
+  else if (!rows.length && home) list.append(h("div.none", { role: "row" }, h("span", { role: "gridcell" }, query ? findLinks($("search").value).length ? "นี่คือลิงก์ กด Enter เพื่อโหลด" : `ไม่พบ “${$("search").value.trim()}” ลองพิมพ์แค่บางคำ` : nav === "queue" ? "ไม่มีไฟล์ที่กำลังทำ" : "ยังไม่มีไฟล์ที่เสร็จ")));
   rows.forEach(drawCard); if (!home) { heads.forEach((el) => el.remove()); heads.clear(); }
   (home ? sorted(rows) : rows.map((j) => cards.get(j.id).el)).forEach((el, i) => { if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null); });
   if (hidden) list.append(h("div.further", { role: "row" }, h("button.soft", { role: "gridcell", onclick: () => { more += 400; drawList(); } }, `ดูเพิ่มอีก ${hidden} ไฟล์`)));
@@ -1070,7 +1072,7 @@ function drawHead(total, q, done) {
   const word = live.every((j) => j.srcs) ? "กำลังแปลง" : live.some((j) => j.srcs) ? "กำลังทำ" : "กำลังโหลด", say = [live.length ? `${word} ${live.length} ไฟล์` : total ? `${total} ไฟล์` : "", live.length ? speed && `${bytes(speed)}/วินาที` : sum && bytes(sum)].filter(Boolean).join(" · ");
   const each = (list, act) => async () => { for (const j of list) await api("job", { id: j.id, do: act }); };
   swap($("downhead"), h("h1.cut1", {}, nav.startsWith("p:") ? nav.slice(2) : "ไฟล์ทั้งหมด"), h("span", { id: "say" }, say), done.length > 0 && h("button.icon", { "data-k": "dots", "aria-label": "เพิ่มเติม", title: "เพิ่มเติม", onclick: (e) => under(e, [["ส่งออกรายชื่อแหล่งที่มา (CSV)", credits], null, ["ล้างรายการที่เสร็จแล้ว", wipe]]) }, icon("dots")), bad.length > 0 && h("button.soft", { "data-k": "again", onclick: each(bad, "retry") }, "ลองใหม่ทั้งหมด"), paused.length > 0 && h("button.soft", { "data-k": "on", onclick: each(paused, "retry") }, "ทำต่อทั้งหมด"), live.length > 1 && h("button.soft", { "data-k": "hold", onclick: each([...live].reverse(), "pause") }, "พักทั้งหมด"),
-    h("button.main", { "data-k": "folder", onclick: () => run("reveal") }, "เปิดโฟลเดอร์"));
+    h(S.jobs.length ? "button.main" : "button.soft", { "data-k": "folder", onclick: () => run("reveal") }, "เปิดโฟลเดอร์"));
 }
 /** The field at the top belongs to the page in view: a link, a file, and here the files themselves. */
 function find(text) { if ($("search").value !== text) $("search").value = text; query = text.trim().toLowerCase(); $("unfind").hidden = !text; $("list").scrollTop = 0; more = 0; drawList(); }
