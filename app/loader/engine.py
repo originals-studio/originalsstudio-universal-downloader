@@ -1361,10 +1361,14 @@ def download(ytdlp, req):
         split = bool(spec.get("split")) and len(chapters) > 1 and not section
         gpu = {"gpu": True, "auto": "auto"}.get(cfg.get("encoder"), False)
         ext = fmt["ext"]
-        need = sum(f.get("filesize") or f.get("filesize_approx") or 0 for f in F.pick(info.get("formats") or [], spec)) * (1 if section else 2)  # what comes in, and the file made of it
-        free, kept = shutil.disk_usage(tmp).free, sum(p.stat().st_size for p in tmp.iterdir() if p.is_file())
-        if need > free + kept:
-            raise UserError("disk", f"พื้นที่ดิสก์ไม่พอ\nต้องใช้ราว {need / 1e9:.1f} GB เหลืออยู่ {free / 1e9:.1f} GB ลบไฟล์หรือเปลี่ยนโฟลเดอร์ปลายทาง แล้วกดลองใหม่")
+
+        def room(share=None):
+            """Enough space for what comes in and the file made of it? share: only this much of the clip is fetched."""
+            sizes = [(f.get("filesize") or 0, f.get("filesize_approx") or 0) for f in F.pick(info.get("formats") or [], spec)]
+            need = sum(x * (1 if section else 2) or guess for x, guess in sizes) * (1 if share is None else share)  # a guess is no reason to refuse what may fit
+            free, kept = shutil.disk_usage(tmp).free, sum(p.stat().st_size for p in tmp.iterdir() if p.is_file())
+            if need > free + kept:
+                raise UserError("disk", f"พื้นที่ดิสก์ไม่พอ\nต้องใช้ราว {need / 1e9:.1f} GB เหลืออยู่ {free / 1e9:.1f} GB ลบไฟล์หรือเปลี่ยนโฟลเดอร์ปลายทาง แล้วกดลองใหม่")
         aside = ThreadPoolExecutor(1)
         cover = aside.submit(get_cover, y, info, tmp, True) if spec["format"] in ("mp3", "m4a", "alac", "flac", "orig") else None
         out = tmp / f"out.{ext}"
@@ -1376,6 +1380,7 @@ def download(ytdlp, req):
         if section and dur > 1200 and (section[1] - section[0]) < dur * 0.35 and fmt["kind"] == "video" and F.vmode(spec) in ("h264", "hevc", "prores"):
             picks = F.pick(info.get("formats") or [], spec)
             if picks and all(F.direct(f) for f in picks):
+                room((section[1] - section[0]) / dur)
                 emit(ev="stage", stage="section")
                 try:
                     heads = [headers_for(y, f) for f in picks]
@@ -1387,6 +1392,7 @@ def download(ytdlp, req):
                 except Exception as e:
                     sys.stderr.write(f"direct section failed, fetching whole file: {e}\n")
         if not done:
+            room()
             emit(ev="stage", stage="download")
             srcs, chosen[:] = [], F.pick(info.get("formats") or [], spec)
             if chosen and not cfg.get("plain"):

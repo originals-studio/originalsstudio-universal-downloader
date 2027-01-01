@@ -251,6 +251,18 @@ def test_long_video_section_streams_directly(env, tmp_path):
     assert abs(float(r["format"]["duration"]) - 4) < 0.08 and s["audio"]
 
 
+def test_full_disk_is_told_before_it_starts_and_only_then(env, tmp_path, monkeypatch):
+    """What is asked for has to fit, not the hours of film around it."""
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text("import shutil\nfrom collections import namedtuple\nshutil.disk_usage = lambda p: namedtuple('U', 'total used free')(1, 1, 400 * 1024 * 1024)\n")
+    monkeypatch.setenv("PYTHONPATH", f"{site}{os.pathsep}{os.environ.get('PYTHONPATH', '')}")
+    ask = lambda **spec: call("download", "https://fake.test/long", spec=dict(format="mp4", quality=1080, **spec), folder=str(tmp_path / "o"), tmp=str(tmp_path / "t"))[-1]
+    full = ask()
+    assert (full["ev"], full["code"]) == ("error", "disk") and "GB" in full["msg"] and "\n" in full["msg"]
+    assert ask(section=[3, 7])["ev"] == "result"
+
+
 def test_split_chapters(env, tmp_path):
     fs = get(tmp_path, format="mp3", split=True)
     assert [Path(f["path"]).name for f in fs] == ["01 - เปิดเรื่อง.mp3", "02 - เนื้อหา.mp3"]
