@@ -4,6 +4,7 @@ Runs separately from the window so a crash, a cancel or an engine update never
 takes the app down. Reads one JSON request on stdin, writes JSON lines on stdout.
 """
 import copy
+import io
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from pathlib import Path
 
 from . import apple as A
 from . import formats as F
+from . import login as L
 from . import song as M
 from .paths import BACKUP_ENGINE, CACHE, DATA, WIN, tool
 
@@ -57,10 +59,10 @@ class UserError(Exception):
 
 # what is wrong, and after the line break what to do about it
 ERRORS = [
-    (r"not a bot|confirm you.re not", "bot", "YouTube ขอให้ยืนยันว่าไม่ใช่บอท\nเลือกเบราว์เซอร์ที่ล็อกอิน YouTube ไว้ในตั้งค่า แล้วลองใหม่"),
-    (r"confirm your age|age.restricted|inappropriate for some", "age", "คลิปนี้จำกัดอายุ\nเลือกเบราว์เซอร์ที่ล็อกอิน YouTube ไว้ในตั้งค่า แล้วลองใหม่"),
-    (r"members.only|join this channel|available to this channel's members", "members", "คลิปนี้เฉพาะสมาชิกช่อง\nต้องเลือกเบราว์เซอร์ที่ล็อกอินบัญชีสมาชิกในตั้งค่า"),
-    (r"private video|video is private", "private", "คลิปนี้ตั้งเป็นส่วนตัว\nถ้าบัญชีของคุณเปิดดูได้ ให้เลือกเบราว์เซอร์นั้นในตั้งค่า"),
+    (r"not a bot|confirm you.re not", "bot", "YouTube ขอให้ยืนยันว่าไม่ใช่บอท\nล็อกอิน YouTube ครั้งเดียว แล้วใช้ต่อได้เลย"),
+    (r"confirm your age|age.restricted|inappropriate for some", "age", "คลิปนี้จำกัดอายุ\nล็อกอินครั้งเดียว แล้วคลิปแบบนี้จะไม่ติดอีก"),
+    (r"members.only|join this channel|available to this channel's members", "members", "คลิปนี้เฉพาะสมาชิกช่อง\nล็อกอินด้วยบัญชีที่เป็นสมาชิก"),
+    (r"private video|video is private", "private", "คลิปนี้ตั้งเป็นส่วนตัว\nถ้าบัญชีของคุณเปิดดูได้ ให้ล็อกอินบัญชีนั้น"),
     (r"could not copy .*cookie|failed to decrypt|unable to get key for cookie|could not find .*cookies|database is locked|cookies? database", "cookies", "อ่านข้อมูลล็อกอินจากเบราว์เซอร์นี้ไม่ได้\nปิดเบราว์เซอร์แล้วลองใหม่ หรือเปลี่ยนเป็น Firefox ในตั้งค่า"),
     (r"available in your country|geo.?restrict|not made this video available", "geo", "เจ้าของคลิปไม่เปิดให้ดูในประเทศนี้"),
     (r"live event will begin|premieres in|is_upcoming|has not started", "upcoming", "คลิปยังไม่เริ่มฉาย\nกลับมาโหลดหลังฉายแล้ว"),
@@ -68,6 +70,7 @@ ERRORS = [
     (r"drm", "drm", "ไฟล์นี้มีการป้องกันลิขสิทธิ์ (DRM) โหลดไม่ได้"),
     (r"no space left|errno 28|not enough space|disk full", "disk", "พื้นที่ดิสก์ไม่พอ\nลบไฟล์หรือเปลี่ยนโฟลเดอร์ปลายทาง แล้วกดลองใหม่"),
     (r"permission denied|errno 13|access is denied|read-only file system|operation not permitted", "perm", "เขียนไฟล์ลงโฟลเดอร์ปลายทางไม่ได้\nเลือกโฟลเดอร์อื่น แล้วกดลองใหม่"),
+    (r"login required|log.?in to (view|see|watch|access)|registered users|requires? (a )?(login|authentication)", "login", "เว็บนี้ให้ดูเฉพาะคนที่ล็อกอิน\nล็อกอินครั้งเดียว แล้วใช้ต่อได้เลย"),
     (r"unsupported url|is not a valid url", "url", "ลิงก์นี้ไม่มีวิดีโอที่โหลดได้"),
     (r"http error 429|too many requests|rate.?limit", "rate", "โหลดถี่เกินไป\nเว็บนี้พักการเชื่อมต่อชั่วคราว รอสัก 10-30 นาทีแล้วลองใหม่"),
     (r"http error 403|forbidden", "blocked", "เว็บนี้ปฏิเสธการเชื่อมต่อ\nกด “อัปเดต Engine” ในตั้งค่า แล้วลองใหม่"),
@@ -137,12 +140,49 @@ def base_opts(cfg):
         # YouTube slows down single long connections: fetch many small pieces side by side instead
         o["extractor_args"] = {"youtube": {"formats": ["dashy"]}}
     c = cfg.get("cookies", "none")
-    if c == "file":
+    if cfg.get("login"):
+        o["cookiefile"] = io.StringIO(L.text(cfg["login"]) or "")
+    elif c == "file":
         if cfg.get("cookieFile"):
             o["cookiefile"] = cfg["cookieFile"]
     elif c != "none":
         o["cookiesfrombrowser"] = (c, None, None, None)
     return o
+
+
+# what is still wrong when the site knows who is asking
+STILL = {
+    "age": "บัญชีที่ล็อกอินไว้ยังดูคลิปจำกัดอายุไม่ได้\nยืนยันอายุกับเว็บก่อน หรือล็อกอินด้วยบัญชีอื่น",
+    "members": "บัญชีที่ล็อกอินไว้ไม่ใช่สมาชิกของช่องนี้\nล็อกอินด้วยบัญชีที่เป็นสมาชิก",
+    "bot": "เว็บยังขอให้ยืนยันว่าไม่ใช่บอท\nรอสักพักแล้วลองใหม่ หรือล็อกอินด้วยบัญชีอื่น",
+    "private": "บัญชีที่ล็อกอินไว้ไม่มีสิทธิ์ดูคลิปนี้\nล็อกอินด้วยบัญชีอื่น",
+}
+
+
+def signed(work, req):
+    """Everything is asked for as anyone would. Only when the site wants to know who it is, and there is a login for it, once more with that."""
+    key = L.site(req["url"])
+    use = lambda: req.update(cfg={**req["cfg"], "login": key})
+    if (req.get("info") or {}).pop("_login", None) and L.text(key):
+        use()
+    try:
+        return work()
+    except Exception as e:
+        if req["cfg"].get("login") or explain(e)[0] not in L.ASKS or not L.text(key):
+            raise
+        sys.stderr.write(f"signed in, because: {e}\n")
+    Log.said.clear()
+    use()
+    try:
+        return work()
+    except Exception as e:
+        code = explain(e)[0]
+        if code not in L.ASKS:
+            raise
+        if any("no longer valid" in m for m in Log.said):
+            L.forget(key)
+            raise UserError(code, "การล็อกอินหมดอายุ\nล็อกอินใหม่อีกครั้ง") from e
+        raise UserError(code, STILL.get(code) or "บัญชีที่ล็อกอินไว้ดูคลิปนี้ไม่ได้\nล็อกอินด้วยบัญชีอื่น") from e
 
 
 # ---------------------------------------------------------------- probe
@@ -351,6 +391,8 @@ def probe(ytdlp, req):
     r = summarize(info)
     r["apple"] = apple
     r["_info"] = {k: v for k, v in info.items() if k not in ("heatmap", "comments", "requested_formats", "requested_downloads")}
+    if req["cfg"].get("login"):
+        r["_info"]["_login"] = True
     if not r["qualities"] and not r["hasAudio"]:
         code, msg = explain(RuntimeError(" ".join(Log.said)))
         raise UserError(*((code, msg) if code != "unknown" else ("engine", ERRORS[-1][2])))
@@ -1554,7 +1596,7 @@ def main():
         if req["do"] == "version":
             emit(ev="result", value=ytdlp.version.__version__)
         elif req["do"] == "probe":
-            emit(ev="result", value=probe(ytdlp, req))
+            emit(ev="result", value=signed(lambda: probe(ytdlp, req), req))
         elif req["do"] == "wave":
             emit(ev="result", value=wave(ytdlp, req["src"]) if "src" in req else shape(req["path"], req["duration"]))
         elif req["do"] == "song":
@@ -1567,7 +1609,7 @@ def main():
             shutil.rmtree(req["tmp"], ignore_errors=True)
             emit(ev="result", value={"files": files, "warnings": warnings})
         else:
-            files, warnings = download(ytdlp, req)
+            files, warnings = signed(lambda: download(ytdlp, req), req)
             shutil.rmtree(req["tmp"], ignore_errors=True)
             emit(ev="result", value={"files": files, "warnings": warnings})
     except Exception as e:

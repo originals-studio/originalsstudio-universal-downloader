@@ -12,6 +12,15 @@ class FakeTubeIE(InfoExtractor):
         b = os.environ['FAKE_BASE']
         if i == 'bot':
             raise ExtractorError("Sign in to confirm you're not a bot", expected=True)
+        if i.startswith('adult'):  # only for someone it knows
+            known = self._get_cookies(url).get('sid')
+            if known and known.value == 'old':
+                self.report_warning('The provided YouTube account cookies are no longer valid.')
+            if not known or known.value == 'old' or i == 'adult-never':
+                if i == 'adult-quiet':
+                    self.report_warning('This video is age-restricted; some (or all) formats may be missing without authentication.')
+                    return {'id': i, 'title': 'จำกัดอายุ', 'formats': []}
+                raise ExtractorError('Sign in to confirm your age. This video may be inappropriate for some users.', expected=True)
         if i == 'plain':  # a site that hands over one file and says nothing about it
             return {'id': i, 'title': 'ไฟล์เดียว', 'url': f'{b}/plain.mp4', 'ext': 'mp4'}
         if i == 'plain-song':

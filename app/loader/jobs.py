@@ -112,6 +112,7 @@ class Manager:
         self.settings, self.pool, self.bus = settings, pool, bus
         self.updater = None
         self.recall = lambda j: None  # what is already known about the clip
+        self.asked = lambda url, err: None  # a site would not show it: a login may help
         self.lock = threading.RLock()
         self.file = JsonFile("jobs.json", [])
         self.jobs = [{**copy.deepcopy(BLANK), **{k: v for k, v in j.items() if v is not None}} for j in (self.file.value if isinstance(self.file.value, list) else []) if sound(j)]
@@ -420,6 +421,7 @@ class Manager:
                 return
             j.update(status="error", stage="", error=err, speed=0, eta=0)
             self.batch_bad += 1
+            self.asked(j["url"], err)
         self.batch_did.add("แปลง" if j.get("srcs") else "โหลด")
         if not any(x["status"] in ("running", "queued") and x is not j for x in self.jobs):
             ok, bad, self.batch_ok, self.batch_bad = self.batch_ok, self.batch_bad, 0, 0

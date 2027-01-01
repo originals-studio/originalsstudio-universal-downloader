@@ -4,7 +4,7 @@ name: Real machines
 on:
   workflow_dispatch:
   push:
-    paths: [.github/workflows/real-machines.yml, tests/real_machine.py, tests/separator_machine.py, app/loader/**, app/web/**]
+    paths: [.github/workflows/real-machines.yml, tests/real_machine.py, tests/separator_machine.py, tests/login_machine.py, app/loader/**, app/web/**]
 permissions:
   contents: read
 concurrency:
@@ -24,6 +24,8 @@ jobs:
         run: echo | OL_NO_LAUNCH=1 bash "Install - Mac.command" && ls -d "/Applications/Universal Downloader.app"
       - name: Use and update
         run: INSTALLER="Install - Mac.command" python3 tests/real_machine.py shots
+      - name: Sign in to a site
+        run: PYTHONPATH="$HOME/Library/Application Support/UniversalDownloader/app" "$HOME/Library/Application Support/UniversalDownloader/venv/bin/python" tests/login_machine.py shots
       - name: Uninstall
         run: echo y | bash "Uninstall - Mac.command" && test ! -e "/Applications/Universal Downloader.app" && test ! -e "$HOME/Library/Application Support/UniversalDownloader"
       - uses: actions/upload-artifact@v4
@@ -109,6 +111,9 @@ jobs:
       - name: Use and update
         run: python tests/real_machine.py shots
         env: { INSTALLER: "Universal Downloader Setup.exe" }
+      - name: Sign in to a site
+        run: '& "$env:LOCALAPPDATA\UniversalDownloader\python\python.exe" tests/login_machine.py shots'
+        env: { PYTHONUTF8: "1" }
       - name: Uninstall
         run: |
           $u = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\UniversalDownloader'

@@ -370,11 +370,28 @@ function failBox(t) {
   const again = async () => { const mine = tray, p = probe(t, false, true); drawStage(); await p; if (tray === mine) soon(); };
   const [why, todo] = t.error.msg.split("\n"), code = t.error.code;
   /* what would help stands first: asking again changes nothing while the site wants a login, or the engine is behind */
-  const cure = LOGIN.includes(code) ? ["เลือกเบราว์เซอร์ที่ล็อกอินไว้", () => openSettings("account")] : ["blocked", "engine"].includes(code) ? ["อัปเดต Engine แล้วลองใหม่", async () => { await updateEngine(); again(); }] : null;
-  return h("div.begin.fail", { role: "alert" }, icon("warn"), h("h1", {}, why), todo && h("p.todo", {}, todo), t.error.detail && h("p", {}, t.error.detail.replace(/^ERROR:\s*/, "").slice(0, 160)),
-    h("div", {}, cure && h("button.main", { onclick: cure[1] }, cure[0]), h(cure ? "button.soft" : "button.main", { onclick: again }, "ลองใหม่"), h("button.soft", { onclick: () => clearTray() }, "เอาลิงก์ออก")));
+  const cure = LOGIN.includes(code) ? signer(t.url) || ["เลือกเบราว์เซอร์ที่ล็อกอินไว้", () => openSettings("account")] : ["blocked", "engine"].includes(code) ? ["อัปเดต Engine แล้วลองใหม่", async () => { await updateEngine(); again(); }] : null;
+  return h("div.begin.fail", { role: "alert" }, icon("warn"), h("h1", {}, why), todo && h("p.todo", {}, cure?.[2] ? `ล็อกอินในหน้าต่างที่เปิดขึ้น แล้วคลิปนี้จะขึ้นมาเอง` : todo), !LOGIN.includes(code) && t.error.detail && h("p", {}, t.error.detail.replace(/^ERROR:\s*/, "").slice(0, 160)),
+    h("div", {}, cure && h("button.main", { onclick: cure[1], disabled: !!cure[2] }, cure[0]), !cure?.[2] && h(cure ? "button.soft" : "button.main", { onclick: again }, "ลองใหม่"), h("button.soft", { onclick: () => clearTray() }, "เอาลิงก์ออก")));
 }
-const LOGIN = ["bot", "age", "members", "private", "cookies"];
+const LOGIN = ["bot", "age", "members", "private", "login", "cookies"];
+/* signing in to a site: once, in a window of the computer's own browser. Clips that wait for it go on by themselves */
+const siteOf = (url) => { let host = ""; try { host = new URL(url).hostname; } catch {} return Object.keys(S.login.sites).find((k) => S.login.sites[k].hosts.some((x) => host === x || host.endsWith("." + x))); };
+const signIn = (site) => run("login", { site });
+function signer(url) {
+  const k = siteOf(url), L = S.login, name = k && L.sites[k].name; if (!k || !L.can) return null;
+  return L.busy === k ? ["กำลังรอล็อกอิน", null, true] : [L.have[k] ? `ล็อกอิน ${name} ใหม่` : `ล็อกอิน ${name}`, () => signIn(k)];
+}
+function heardLogin(L) {
+  const was = S.login, fresh = Object.keys(L.have).filter((k) => L.have[k] > (was.have[k] || 0)); S.login = L;
+  if (L.wrong && L.wrong !== was.wrong) toast(L.wrong);
+  for (const k of fresh) toast(`ล็อกอิน ${L.sites[k].name} แล้ว ครั้งต่อไปไม่ต้องล็อกอินอีก`);
+  if ($("settings").open) drawSettings();
+  const stuck = tray.filter((t) => LOGIN.includes(t.error?.code)), on = stuck.filter((t) => fresh.includes(siteOf(t.url)));
+  on.forEach(async (t) => { const mine = tray, p = probe(t, false, true); await p; if (tray === mine) soon(); });
+  if (stuck.length) drawStage();
+  later();
+}
 function clearTray(quiet) { found = null; held = null; tray = []; trim = null; cued = null; song = {}; hush(); playing = false; $("links").value = ""; if (!quiet) show(); }
 const doneBefore = (d) => S.jobs.find((j) => j.status === "done" && (j.url === d.url || (d.id && j.url.includes(d.id) && d.id.length > 7)));
 
@@ -1132,7 +1149,7 @@ function card(j) {
   const blank = icon(kindIn(j.srcs ? INTO : FMT, j.spec.format) || "video"), thumb = h("div.thumb", { role: "gridcell" }, blank, j.thumb && h("img", { src: own(j.thumb), alt: "", loading: "lazy", draggable: "false", referrerpolicy: "no-referrer", onerror: (e) => e.target.remove() }));
   const detail = j.files.length > 1 ? `${j.files.length} ไฟล์` : (main?.spec || []).map((x, i) => (i ? x : x.replace(new RegExp("^" + label(j.spec.format) + " ", "i"), ""))).slice(0, 2).join(" "), tune = [main?.bpm && main.bpm + " BPM", main?.key].filter(Boolean).join(" ");
   const warn = (j.warnings || []).join(" · "), kind = h("b", {}, label(j.spec.format) + (j.spec.stem ? " " + stemName(j.spec.stem) : ""));
-  const sub = st === "error" ? h("div.m.bad", { role: "gridcell" }, h("span.cut1", { title: j.error.msg }, j.error.msg), h("span.brief", {}, "ไม่สำเร็จ"), LOGIN.includes(code) && link("เลือกเบราว์เซอร์", () => openSettings("account")), ["blocked", "engine"].includes(code) && link("อัปเดต yt-dlp", updateEngine), ["disk", "perm"].includes(code) && link("เปลี่ยนโฟลเดอร์", () => openSettings("files")), code === "room" && link("ย้ายไดรฟ์", moveStems), code === "room" && link(j.srcs ? "แปลงแบบไม่แยก" : "โหลดแบบไม่แยก", () => act(j, "whole")))
+  const sub = st === "error" && LOGIN.includes(code) && signer(j.url)?.[2] ? h("div.m", { role: "gridcell" }, h("span.cut1", {}, "กำลังรอล็อกอิน")) : st === "error" ? h("div.m.bad", { role: "gridcell" }, h("span.cut1", { title: j.error.msg }, j.error.msg), h("span.brief", {}, "ไม่สำเร็จ"), LOGIN.includes(code) && (signer(j.url) ? link("ล็อกอิน", signer(j.url)[1]) : link("เลือกเบราว์เซอร์", () => openSettings("account"))), ["blocked", "engine"].includes(code) && link("อัปเดต yt-dlp", updateEngine), ["disk", "perm"].includes(code) && link("เปลี่ยนโฟลเดอร์", () => openSettings("files")), code === "room" && link("ย้ายไดรฟ์", moveStems), code === "room" && link(j.srcs ? "แปลงแบบไม่แยก" : "โหลดแบบไม่แยก", () => act(j, "whole")))
     : st === "done" ? h("div.m", { role: "gridcell" }, kind, h("span.cut1", { title: [tune, bytes(size), detail, j.channel, warn].filter(Boolean).join(" · ") }, h("span.size1", {}, tune || bytes(size)), h("span.rest1", {}, [detail, sec && `ช่วง ${clock(sec[0])}-${clock(sec[1])}`, warn].filter(Boolean).map((x) => " · " + x).join("")))) : h("div.m", { role: "gridcell" }, kind, h("span.doing.cut1"));
   const more = btn("dots", "เพิ่มเติม", (e) => { select(j.id); under(e, choices(now())); });
   const acts = st === "done" ? [btn("folder", "เปิดโฟลเดอร์", () => run("reveal", { path: main.path })), more] : [LIVE.includes(st) ? btn("pause", j.srcs ? "หยุดไว้" : "พัก", () => act(j, "pause")) : btn(st === "paused" && !j.srcs ? "play" : "retry", st === "paused" ? goOn(j) : "ลองใหม่", () => act(j, "retry")), btn("x", st === "error" ? "เอาออกจากรายการ" : "ยกเลิก", () => drop(now()))];
@@ -1208,7 +1225,10 @@ function drawSettings() {
       row("โหลดพร้อมกัน", "", sel("concurrency", "โหลดพร้อมกัน", [1, 2, 3, 4, 5].map((n) => [n, `${n} ไฟล์`]), true)),
       row("ตัวแปลงวิดีโอ", "อัตโนมัติใช้การ์ดจอกับวิดีโอเกิน 1080p และ HEVC ถ้าเครื่องมี", sel("encoder", "ตัวแปลงวิดีโอ", [["auto", "อัตโนมัติ (แนะนำ)"], ["cpu", "CPU ละเอียดที่สุด"], ["gpu", "การ์ดจอทุกครั้ง"]]))]],
     account: ["บัญชีเว็บ", () => [
-      row("ใช้การล็อกอินจาก", "สำหรับคลิปจำกัดอายุ เฉพาะสมาชิก หรือเมื่อเว็บถามว่าเป็นบอทไหม" + (S.platform === "win" ? " บน Windows แนะนำ Firefox เพราะ Chrome ล็อกข้อมูลนี้ไว้" : ""), sel("cookies", "ใช้การล็อกอินจาก", [["none", "ไม่ใช้"], ...browsers, ["file", "ไฟล์ cookies.txt"]])),
+      ...Object.entries(S.login.sites).filter(([k]) => S.login.can && (k === "youtube" || S.login.have[k] || S.login.busy === k)).map(([k, { name }]) => S.login.have[k]
+        ? row(name, `ล็อกอินไว้แล้วเมื่อ ${stamp(S.login.have[k])} ใช้เฉพาะกับคลิปที่ต้องล็อกอิน`, h("button.soft", { onclick: () => run("login", { site: k, out: true }) }, "ลบการล็อกอิน"))
+        : row(name, "ไม่ต้องล็อกอินไว้ก่อน ถ้าเจอคลิปจำกัดอายุ หน้าต่างล็อกอินจะขึ้นให้เอง", h("button.soft", { disabled: !!S.login.busy, onclick: () => signIn(k) }, S.login.busy === k ? "กำลังรอล็อกอิน" : "ล็อกอิน"))),
+      row(S.login.can ? "หรือใช้การล็อกอินจากที่อื่น" : "ใช้การล็อกอินจาก", S.login.can ? "ปกติไม่ต้องเปลี่ยน" : "สำหรับคลิปจำกัดอายุ เฉพาะสมาชิก หรือเมื่อเว็บถามว่าเป็นบอทไหม", sel("cookies", "ใช้การล็อกอินจาก", [["none", "ไม่ใช้"], ...browsers, ["file", "ไฟล์ cookies.txt"]])),
       s.cookies === "file" && row("ไฟล์ cookies.txt", "", h("span.path.cut1", { title: s.cookieFile }, "\u200e" + (s.cookieFile || "ยังไม่ได้เลือก")), h("button.soft", { onclick: () => pickPath("file", "cookieFile") }, "เลือกไฟล์"))]],
     engine: ["Engine", () => [
       ...programRows(row, on),
@@ -1242,6 +1262,7 @@ function listen() {
     } else if (kind === "gone") { S.jobs = S.jobs.filter((j) => j.id !== value); later(); }
     else if (kind === "engine") { S.engine = value; drawBanner(); drawNav(); if ($("settings").open) drawSettings(); }
     else if (kind === "separator") { haveStems(value); }
+    else if (kind === "login") heardLogin(value);
     else if (kind === "self") { const was = S.self.ready; S.self = value; drawSelf(was); }
     else if (kind === "settings") applySettings(value);
     else if (kind === "frame") { S.frame = value; drawFrame(); }

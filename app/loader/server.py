@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, frame, local, osutil, separate
 from .jobs import Bus, Manager, Pool, talk
+from .login import ASKS, Login, site
 from .osutil import kill_tree
 from .paths import LOG, MAC, WEB_DIR, WIN
 from .selfupdate import SelfUpdate
@@ -43,6 +44,8 @@ class App:
         self.files, self.looks, self.sheets = {}, threading.Semaphore(4), {}  # files of this computer the person has picked: id -> (path, what is in it)
         self.jobs.recall = self.recall
         self.updater = self.jobs.updater = Updater(self.pool, self.bus)
+        self.login = Login(self.bus, self.signed_in)
+        self.jobs.asked = self.login.needed
         self.window, self.luts, self._framed = None, set(), None
         self.hearing, self.cache, self.waves, self.sounds, self.songs, self.pics, self.tints, self.gate = {}, {}, {}, {}, {}, set(), {}, threading.Semaphore(4)
         self.last_seen = time.time()
@@ -59,7 +62,7 @@ class App:
     def api_state(self):
         self.program.opened()
         return {"version": __version__, "platform": "win" if WIN else "mac" if MAC else "linux", "settings": self.settings.value,
-                "jobs": self.jobs.jobs, "engine": self.updater.state, "self": self.program.state, "separator": separate.about(), "native": bool(self.window), "frame": frame.state(self.window)}
+                "jobs": self.jobs.jobs, "engine": self.updater.state, "self": self.program.state, "separator": separate.about(), "login": self.login.state, "native": bool(self.window), "frame": frame.state(self.window)}
 
     def api_oops(self, what=""):
         osutil.jot(f"[page] {str(what)[:900]}")
@@ -261,6 +264,7 @@ class App:
             self.pics.update(x.get("thumb") for x in [out["value"], *out["value"].get("items", [])])
             self.cache[key] = (time.time(), out["value"])
             return out["value"]
+        self.login.needed(url, out)
         return {"error": out or {"code": "network", "msg": "ใช้เวลานานเกินไป เช็กอินเทอร์เน็ตแล้วลองใหม่"}}
 
     def api_add(self, items, spec):
@@ -281,6 +285,19 @@ class App:
         self.jobs.wake.set()
         self.bus.send("settings", self.settings.value)
         return self.settings.value
+
+    def api_login(self, site, out=False):
+        """Opens the window to sign in to a site, or forgets that login."""
+        self.login.out(site) if out else self.login.start(site)
+        return self.login.state
+
+    def signed_in(self, key):
+        """What had stopped for want of a login goes on. The page asks again for the link it shows."""
+        self.cache = {k: v for k, v in self.cache.items() if site(k[0]) != key}
+        self.api_focus()
+        for j in list(self.jobs.jobs):
+            if j["status"] == "error" and (j.get("error") or {}).get("code") in ASKS and site(j["url"]) == key:
+                self.jobs.act(j["id"], "retry")
 
     def api_separator(self, move=False):
         """What it needs and where it is; or takes it to a drive chosen here."""
