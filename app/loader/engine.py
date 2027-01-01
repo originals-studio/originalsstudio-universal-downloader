@@ -1378,7 +1378,8 @@ def download(ytdlp, req):
                     raise UserError("noaudio", "ลิงก์นี้ไม่มีเสียง")
                 ext = "wav" if a["codec_name"].startswith("pcm") else ORIG_EXT.get(a["codec_name"], "mka")
                 out = tmp / f"out.{ext}"
-            apart = spec.get("stem") if fmt["kind"] == "audio" and spec.get("stem") in ("music", "voice", "both") else None
+            from . import separate as S
+            apart = S.wanted(spec) if fmt["kind"] == "audio" else []
             if apart and spec["format"] == "orig":  # made anew, so kept whole
                 ext, out = "wav", tmp / "out.wav"
             first = stem if not section else stem[:-len(f" [{mmss(section[0])}-{mmss(section[1])}]")]
@@ -1405,9 +1406,8 @@ def download(ytdlp, req):
                     stem = " ".join(x for x in [base, *extra] if x) + cut
             takes = [(None, srcs, section)]
             if apart:
-                from . import separate as S
                 made = S.separate(srcs[-1], stream(ffprobe(srcs[-1]), "audio"), dur, apart, tmp, lambda p, left: emit(ev="progress", pct=round(p, 1), eta=round(left), rate="", speed=0),
-                                  lambda s: emit(ev="stage", stage=s), section)
+                                  lambda s: emit(ev="stage", stage=s), section, spec.get("best"), warnings)
                 takes = [(S.NAMES[k], [str(p)], None) for k, p in made.items()]
             emit(ev="stage", stage="convert")
             cover = cover.result() if cover else None

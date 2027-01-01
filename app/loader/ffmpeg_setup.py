@@ -69,25 +69,48 @@ def _context():
         return ssl.create_default_context()
 
 
-def _fetch(url, sha, dest, on_pct):
-    for attempt in range(3):
-        try:
-            h, got = hashlib.sha256(), 0
-            with urllib.request.urlopen(url, timeout=40, context=_context()) as r, open(dest, "wb") as f:
-                total = int(r.headers.get("Content-Length") or 0)
-                while chunk := r.read(1 << 18):
-                    f.write(chunk)
+def _fetch(url, sha, dest, on_pct, resume=False):
+    """resume: goes on from what an earlier try left in dest."""
+    dest, left = Path(dest), 3
+    if not resume:
+        dest.unlink(missing_ok=True)
+    while True:
+        h, got = hashlib.sha256(), 0
+        if dest.exists():
+            with open(dest, "rb") as f:
+                while chunk := f.read(1 << 20):
                     h.update(chunk)
                     got += len(chunk)
-                    if total:
-                        on_pct(got / total * 100)
+        start = got
+        try:
+            if not got or h.hexdigest() != sha:
+                ask = urllib.request.Request(url, headers={"Range": f"bytes={got}-"} if got else {})
+                with urllib.request.urlopen(ask, timeout=40, context=_context()) as r:
+                    if got and r.status != 206:  # from the beginning after all
+                        h, got, start = hashlib.sha256(), 0, 0
+                    total = got + int(r.headers.get("Content-Length") or 0)
+                    with open(dest, "ab" if got else "wb") as f:
+                        while chunk := r.read(1 << 18):
+                            f.write(chunk)
+                            h.update(chunk)
+                            got += len(chunk)
+                            if total:
+                                on_pct(got / total * 100)
+                if got < total:
+                    raise OSError("cut off")
             if h.hexdigest() != sha:
+                dest.unlink()
                 raise ValueError("checksum mismatch")
             return
-        except Exception:
-            if attempt == 2:
+        except Exception as e:
+            if getattr(e, "code", 0) == 416:  # more than there is: not ours
+                dest.unlink(missing_ok=True)
+            if not resume:
+                dest.unlink(missing_ok=True)
+            left = 2 if resume and got - start > 1 << 24 else left - 1  # as long as it moves, it goes on
+            if not left or getattr(e, "errno", 0) == 28:
                 raise
-            time.sleep(2 * (attempt + 1))
+            time.sleep(2 * (3 - left))
 
 
 def install(on_pct=lambda p: None):

@@ -1,5 +1,5 @@
 // Runs the separator's graph for graphics cards on WARP, the software card every Windows has, because the test computers have no real one.
-//   dml_stand_in model.onnx in.f32 out.f32 FRAMES
+//   dml_stand_in model.onnx in out      reads in.NAME for each thing it is asked with, writes out.0, out.1 ...
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -36,16 +36,21 @@ int wmain(int, wchar_t** a) {
         if (h == "alone") o.AddConfigEntry("ep.dml.disable_graph_fusion", "1");
         if (h == "plain") o.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
         Ort::Session s(env, a[1], o);
-        int64_t frames = _wtoi(a[4]), shape[2] = {frames, 4100};
-        std::vector<float> x(frames * 4100);
-        std::ifstream(a[2], std::ios::binary).read((char*)x.data(), x.size() * 4);
-        auto in = Ort::Value::CreateTensor<float>(Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault), x.data(), x.size(), shape, 2);
         Ort::AllocatorWithDefaultOptions mem;
         std::vector<Ort::AllocatedStringPtr> kept; std::vector<const char*> names;
         for (size_t k = 0; k < s.GetOutputCount(); k++) { kept.push_back(s.GetOutputNameAllocated(k, mem)); names.push_back(kept.back().get()); }
-        const char* i[] = {"sound"};
+        std::vector<std::vector<float>> x(s.GetInputCount()); std::vector<Ort::Value> in; std::vector<const char*> asks;
+        for (size_t k = 0; k < x.size(); k++) {
+            kept.push_back(s.GetInputNameAllocated(k, mem)); asks.push_back(kept.back().get());
+            auto shape = s.GetInputTypeInfo(k).GetTensorTypeAndShapeInfo().GetShape();
+            size_t n = 1; for (auto d : shape) n *= d;
+            x[k].resize(n);
+            std::ifstream f(std::wstring(a[2]) + L"." + std::wstring(asks[k], asks[k] + strlen(asks[k])), std::ios::binary);
+            if (!f.read((char*)x[k].data(), n * 4)) { printf("no %s\n", asks[k]); return 2; }
+            in.push_back(Ort::Value::CreateTensor<float>(Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault), x[k].data(), n, shape.data(), shape.size()));
+        }
         auto t = std::chrono::steady_clock::now();
-        auto y = s.Run(Ort::RunOptions{nullptr}, i, &in, 1, names.data(), names.size());
+        auto y = s.Run(Ort::RunOptions{nullptr}, asks.data(), in.data(), in.size(), names.data(), names.size());
         printf("run %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
         for (size_t k = 0; k < y.size(); k++) {
             auto about = y[k].GetTensorTypeAndShapeInfo();

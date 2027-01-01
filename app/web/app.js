@@ -735,18 +735,33 @@ function drawSong() {
 const NOTE_IN = (k, n) => (/♭/.test(keyText(k)) || ["F", "Dm", "Gm", "Cm", "Fm"].includes(keyText(k)) ? MAJ : NOTE)[n].replace("F♯", /♭/.test(keyText(k)) || ["Cm", "Fm"].includes(keyText(k)) ? "G♭" : "F♯");
 
 /** What will come out, worked out before anything is downloaded: its size, what is in it, and why. */
-/* ---- the voice and the music, each on its own */
-const STEMS = [["", "ไม่แยก"], ["music", "ดนตรี"], ["voice", "เสียงร้อง"], ["both", "ทั้งคู่"]], PURE = ["wav", "aiff", "flac", "alac", "orig"];
-const stemOf = (sp) => (kindOf(sp.format) === "audio" && !S.separator?.no && !(here === "conv" && joins()) && sp.stem) || "";
-const apart = (set) => !S.separator?.no && h("section", { "data-k": "stem" }, h("h2", {}, "แยกเสียงร้องกับดนตรี"), h("div.chips.even", { id: "stem", role: "group", "aria-label": "แยกเสียงร้องกับดนตรี", style: { "--n": 4 } },
-  STEMS.map(([k, name]) => h("button", { "data-k": "s-" + k, "aria-pressed": String((spec.stem || "") === k), onclick: () => set({ stem: k || undefined }) }, name))));
+/* ---- a song taken apart: any of its parts, each a file of its own */
+const STEMS = { music: "Instrumental", voice: "Vocals", bass: "Bass", drums: "Drums" }, PURE = ["wav", "aiff", "flac", "alac", "orig"];
+const stemsIn = (stem) => { const said = (stem || "").replace("both", "music+voice").split("+"); return Object.keys(STEMS).filter((k) => said.includes(k)); };
+const stemOf = (sp) => (kindOf(sp.format) === "audio" && !S.separator?.no && !(here === "conv" && joins()) ? stemsIn(sp.stem) : []);
+/** What this computer would do for these parts: the music is what the voice leaves. */
+const stemPlan = (sp) => { const k = stemsIn(sp.stem), need = ["voice", "bass", "drums"].filter((x) => k.includes(x) || (x === "voice" && k.includes("music"))); return S.separator?.plans?.[(sp.best && !S.separator.best ? "best:" : "") + need.join("+")] || {}; };
+const apart = (set) => {
+  if (S.separator?.no) return false;
+  const on = stemsIn(spec.stem), flip = (k) => set({ stem: Object.keys(STEMS).filter((x) => on.includes(x) !== (x === k)).join("+") || undefined }), why = S.separator?.best;
+  return h("section", { "data-k": "stem" }, h("h2", {}, "แยกเสียง ", h("small", {}, "เลือกได้หลายอย่าง")), h("div.chips.even.many", { id: "stem", role: "group", "aria-label": "แยกเสียง", style: { "--n": 2 } },
+    Object.entries(STEMS).map(([k, name]) => h("button", { "data-k": "s-" + k, "aria-pressed": String(on.includes(k)), onclick: () => flip(k) }, icon("check"), name))),
+    on.length > 0 && seg("best", [["", "คุณภาพปกติ"], ["1", "คุณภาพสูงสุด"]], spec.best && !why ? "1" : "", (v) => v && why ? toast(`คุณภาพสูงสุด${why}`) : set({ best: v ? true : undefined }), "คุณภาพการแยก"),
+    on.length > 0 && why && h("p.dim.why", {}, `คุณภาพสูงสุด${why}`));
+};
 /** What a separated sound weighs: always made anew. */
-const stemSize = (sp, len) => len * ({ wav: 6 * 48000, aiff: 6 * 48000, flac: 3.6 * 48000, alac: 3.7 * 48000, orig: 8 * 48000 }[sp.format] ?? (sp.abit || (sp.format === "opus" ? 192 : sp.format === "ogg" ? 256 : 320)) * 125) * (sp.stem === "both" ? 2 : 1) * (sp.depth && ["wav", "aiff", "flac", "alac"].includes(sp.format) ? sp.depth / 24 : 1) * (sp.rate ? sp.rate / 48000 : 1);
-const stemName = { music: "ดนตรี", voice: "เสียงร้อง", both: "ดนตรีและเสียงร้อง" };
+const stemSize = (sp, len) => len * ({ wav: 6 * 48000, aiff: 6 * 48000, flac: 3.6 * 48000, alac: 3.7 * 48000, orig: 8 * 48000 }[sp.format] ?? (sp.abit || (sp.format === "opus" ? 192 : sp.format === "ogg" ? 256 : 320)) * 125) * stemsIn(sp.stem).length * (sp.depth && ["wav", "aiff", "flac", "alac"].includes(sp.format) ? sp.depth / 24 : 1) * (sp.rate ? sp.rate / 48000 : 1);
+const stemName = (stem) => { const k = stemsIn(stem).map((x) => STEMS[x]); return k.length > 2 ? `เสียงแยก ${k.length} ไฟล์` : k.join(" + "); };
 /** The line under the size: how long it takes here, or what comes with the first one. */
 function stemNote(sp, seconds, set) {
-  const s = S.separator || {}, m = Math.round(seconds * s.pace / 60), first = !s.ready && `ครั้งแรกโหลดตัวแยกเสียงเพิ่ม ${bytes(s.size)}`, long = s.ready && s.pace > 0 && seconds > 0 && (m < 1 ? "แยกเสียงไม่ถึงนาที" : m < 60 ? `แยกเสียงราว ${m} นาที` : `แยกเสียงราว ${Math.round(m / 6) / 10} ชั่วโมง`);
+  const p = stemPlan(sp), m = Math.round(seconds * p.pace / 60), cpu = p.way === "cpu";
+  const first = p.size > 0 && `ครั้งแรกโหลดตัวแยกเสียงเพิ่ม ${bytes(p.size)}` + (cpu ? " เครื่องนี้แยกด้วยซีพียู อาจต้องรอนาน" : ""), long = p.ready && seconds > 0 && (m < 1 ? "แยกเสียงไม่ถึงนาที" : m < 60 ? `แยกเสียงราว ${m} นาที` : `แยกเสียงราว ${Math.round(m / 6) / 10} ชั่วโมง`);
   return [first || long || "แยกเสียงจากต้นฉบับ", !PURE.includes(sp.format) && " ", !PURE.includes(sp.format) && h("button.link", { onclick: () => set({ format: "wav", abit: undefined }) }, "เอาไปทำเพลงต่อ ใช้ WAV")];
+}
+/** The separator's line in the settings. */
+function stemState() {
+  const s = S.separator || {}, say = (p) => (p ? (p.ready ? `พร้อมใช้ ทำงานด้วย${{ card: "การ์ดจอ", mlx: "ชิป Apple" }[p.way] || "ซีพียู"}` : p.size ? `โหลดเองครั้งแรกที่ใช้ ${bytes(p.size)}` : "โหลดไว้แล้ว") : "");
+  return [`คุณภาพปกติ ${say(s.plans?.voice)}`, h("br"), `คุณภาพสูงสุด ${s.best || say(s.plans?.["best:voice"])}`];
 }
 
 function plan(sp, d = single(), cut = trim) {
@@ -779,7 +794,7 @@ function plan(sp, d = single(), cut = trim) {
     }
     if (sp.split && d.chapters.length > 1 && !trim) note = `แยกเป็น ${d.chapters.length} ไฟล์ตามตอน`;
   }
-  if (stemOf(sp) && d) { size = stemSize(sp, (cut ? cut[1] - cut[0] : d.duration) / (d === single() ? songSpeed(d) : 1)); line = ({ orig: "WAV 32-bit float", m4a: `AAC ${sp.abit || 320}k`, opus: `Opus ${sp.abit || 192}k` }[sp.format] || line) + (sp.stem === "both" ? " 2 ไฟล์" : ""); }
+  if (stemOf(sp).length && d) { size = stemSize(sp, (cut ? cut[1] - cut[0] : d.duration) / (d === single() ? songSpeed(d) : 1)); line = ({ orig: "WAV 32-bit float", m4a: `AAC ${sp.abit || 320}k`, opus: `Opus ${sp.abit || 192}k` }[sp.format] || line) + (stemOf(sp).length > 1 ? ` ${stemOf(sp).length} ไฟล์` : ""); }
   if (kind === "audio" && d && songOpen(d) && canChange()) { const s = songSpec(d), t = [s.shift && "เปลี่ยนคีย์", s.speed !== 1 && "เปลี่ยนความเร็ว"].filter(Boolean).join("และ"); if (t) note = t + "จากต้นฉบับ"; }
   return { size, line, note, quick, bad };
 }
@@ -787,11 +802,11 @@ function drawWill() {
   const will = $("will"), btn = $("goBtn"); if (!will) return;
   if (here === "conv") return drawIntoWill(will, btn);
   const n = picked().length, loading = tray.some((t) => t.loading); btn.disabled = !n || loading;
-  btn.replaceChildren(loading ? "กำลังอ่านลิงก์" : stemOf(spec) && !(tray.length > 1) ? `ดาวน์โหลด${stemName[spec.stem]}` : `ดาวน์โหลด ${label(spec.format)}` + (tray.length > 1 ? ` ${n} ไฟล์` : ""));
+  btn.replaceChildren(loading ? "กำลังอ่านลิงก์" : stemOf(spec).length && !(tray.length > 1) ? `ดาวน์โหลด ${stemName(spec.stem)}`.replace("ด เ", "ดเ") : `ดาวน์โหลด ${label(spec.format)}` + (tray.length > 1 ? ` ${n} ไฟล์` : ""));
   if (loading && !single() && tray.length === 1) return will.replaceChildren();
   const p = plan(spec); if (p.bad) btn.disabled = true;
   const now = $("make").querySelector(".formats [aria-pressed=true] small"); if (now) now.textContent = bytes(p.size);
-  const had = will.querySelector(".size"), size = had || h("span.size", { role: "img" }); roll(size, p.size > 0 ? bytes(p.size) : ""); will.replaceChildren(h("div", {}, h("b.cut1", {}, p.line), size), h("p", {}, stemOf(spec) ? stemNote(spec, picked().reduce((n, t) => n + (t.data ? (single() && trim ? trim[1] - trim[0] : t.data.duration) || 0 : 0), 0), setSpec) : p.note, p.quick ? " " : "", p.quick && h("button.link", { onclick: () => setSpec({ vcodec: "copy" }) }, "ไม่แปลง เร็วกว่า")));
+  const had = will.querySelector(".size"), size = had || h("span.size", { role: "img" }); roll(size, p.size > 0 ? bytes(p.size) : ""); will.replaceChildren(h("div", {}, h("b.cut1", {}, p.line), size), h("p", {}, stemOf(spec).length ? stemNote(spec, picked().reduce((n, t) => n + (t.data ? (single() && trim ? trim[1] - trim[0] : t.data.duration) || 0 : 0), 0), setSpec) : p.note, p.quick ? " " : "", p.quick && h("button.link", { onclick: () => setSpec({ vcodec: "copy" }) }, "ไม่แปลง เร็วกว่า")));
 }
 
 async function undo() { const r = await run("undo"); if (r.count) toast(r.count > 1 ? `คืน ${r.count} รายการแล้ว` : "คืนรายการแล้ว"); }
@@ -963,11 +978,11 @@ function into(sp, t) {
 const whole = (sp) => { const all = picked().filter((t) => suits(t.data, sp.format)).map((t) => into(sp, t)); return { all, size: all.reduce((n, p) => n + (p.size || 0), 0) }; };
 function drawIntoWill(will, btn) {
   const rows = able(), { all, size } = whole(spec), join = joins(), kind = kindOf(spec.format), n = rows.length, p = all[0], skipped = picked().length - n, a = rows[0]?.data.audio; btn.disabled = !n;
-  btn.replaceChildren(join ? `รวม ${n} ไฟล์เป็น ${label(spec.format)}` : n && stemOf(spec) && tray.length === 1 ? `แยก${stemName[spec.stem]}` : `แปลงเป็น ${label(spec.format)}` + (tray.length > 1 ? ` ${n} ไฟล์` : ""));
+  btn.replaceChildren(join ? `รวม ${n} ไฟล์เป็น ${label(spec.format)}` : n && stemOf(spec).length && tray.length === 1 ? `แยก ${stemName(spec.stem)}`.replace("แยก เสียงแยก", "แยกเสียง") : `แปลงเป็น ${label(spec.format)}` + (tray.length > 1 ? ` ${n} ไฟล์` : ""));
   const note = !n ? (picked().length ? "ไฟล์ที่เลือกแปลงเป็นแบบนี้ไม่ได้" : "ยังไม่ได้เลือกไฟล์") : skipped ? `ข้าม ${skipped} ไฟล์ที่แปลงเป็นแบบนี้ไม่ได้` : join ? "ขนาดภาพตามไฟล์แรก" : kind === "still" ? (spec.format === "gif" ? "" : rows.some((t) => t.data.kind === "video") ? "จากภาพตรงจุดเริ่มที่เลือก" : "")
     : kind === "audio" ? (spec.format === "orig" ? "" : ["wav", "aiff", "flac", "alac"].includes(spec.format) && a && !a.lossless ? `ต้นฉบับเป็น ${cname(a.codec)} แปลงแล้วไม่ชัดกว่าเดิม` : "") : all.every((x) => x.copy) ? "ไม่ต้องแปลงภาพ เสร็จเร็วและคมเท่าเดิม" : all.some((x) => x.hdr) ? "ปรับสี HDR ให้ดูถูกต้องบนจอทั่วไป" : spec.size === "mb" ? "แปลงสองรอบเพื่อให้พอดีขนาด" : ["prores", "proxy"].includes(spec.format) ? "เก็บ timecode และเสียงทุกแทร็กไว้" : "";
   const line = !n ? "" : n > 1 && !join ? `${n} ไฟล์ ${kind === "video" ? p.line.split(" ").slice(0, -1).join(" ") : p.line.split(" ")[0]}` : p.line;
-  const had = will.querySelector(".size"), box = had || h("span.size", { role: "img" }); roll(box, size > 0 ? bytes(size) : ""); will.replaceChildren(h("div", {}, h("b.cut1", {}, line), box), h("p", {}, n && stemOf(spec) ? stemNote(spec, rows.reduce((m, t) => m + (t.trim ? t.trim[1] - t.trim[0] : t.data.duration || 0), 0), setInto) : note));
+  const had = will.querySelector(".size"), box = had || h("span.size", { role: "img" }); roll(box, size > 0 ? bytes(size) : ""); will.replaceChildren(h("div", {}, h("b.cut1", {}, line), box), h("p", {}, n && stemOf(spec).length ? stemNote(spec, rows.reduce((m, t) => m + (t.trim ? t.trim[1] - t.trim[0] : t.data.duration || 0), 0), setInto) : note));
   const now1 = $("make").querySelector(".formats [aria-pressed=true] small"); if (now1) now1.textContent = bytes(size);
 }
 async function startConvert() {
@@ -1081,7 +1096,7 @@ function card(j) {
   const btn = (n, name, fn) => h("button.icon", { "data-k": n, "aria-label": name, title: name, onclick: (e) => { e.stopPropagation(); fn(e); } }, icon(n)), link = (name, fn) => h("button.link", { onclick: fn }, name);
   const blank = icon(kindIn(j.srcs ? INTO : FMT, j.spec.format) || "video"), thumb = h("div.thumb", {}, blank, j.thumb && h("img", { src: own(j.thumb), alt: "", loading: "lazy", draggable: "false", referrerpolicy: "no-referrer", onerror: (e) => e.target.remove() }));
   const detail = j.files.length > 1 ? `${j.files.length} ไฟล์` : (main?.spec || []).map((x, i) => (i ? x : x.replace(new RegExp("^" + label(j.spec.format) + " ", "i"), ""))).slice(0, 2).join(" "), tune = [main?.bpm && main.bpm + " BPM", main?.key].filter(Boolean).join(" ");
-  const warn = (j.warnings || []).join(" · "), kind = h("b", {}, label(j.spec.format) + (j.spec.stem ? " " + stemName[j.spec.stem] : ""));
+  const warn = (j.warnings || []).join(" · "), kind = h("b", {}, label(j.spec.format) + (j.spec.stem ? " " + stemName(j.spec.stem) : ""));
   const sub = st === "error" ? h("div.m.bad", {}, h("span.cut1", { title: j.error.msg }, j.error.msg), LOGIN.includes(code) && link("เลือกเบราว์เซอร์", () => openSettings("account")), ["blocked", "engine"].includes(code) && link("อัปเดต yt-dlp", updateEngine), ["disk", "perm"].includes(code) && link("เปลี่ยนโฟลเดอร์", () => openSettings("files")))
     : st === "done" ? h("div.m", {}, kind, h("span.cut1", { title: [tune, bytes(size), detail, j.channel, warn].filter(Boolean).join(" · ") }, h("span.size1", {}, tune || bytes(size)), h("span.long", {}, [detail, sec && `ช่วง ${clock(sec[0])}-${clock(sec[1])}`, warn].filter(Boolean).map((x) => " · " + x).join("")))) : h("div.m", {}, kind, h("span.doing.cut1"));
   const more = btn("dots", "เพิ่มเติม", (e) => { select(j.id); under(e, choices(now())); });
@@ -1163,7 +1178,7 @@ function drawSettings() {
       ...programRows(row, on),
       row("yt-dlp " + (E.version || ""), E.busy ? "กำลังอัปเดต" : E.error || "อัปเดตเองวันละครั้ง" + (E.checked ? " เช็กล่าสุด " + stamp(E.checked) : ""), h("button.soft", { disabled: E.busy, onclick: updateEngine }, E.busy ? "กำลังอัปเดต" : "อัปเดต Engine")),
       row("FFmpeg", E.ffmpeg === false ? `กำลังติดตั้ง ${E.ffmpegPct || 0}%` : "ติดตั้งและซ่อมให้อัตโนมัติ"),
-      !S.separator?.no && row("ตัวแยกเสียงร้อง", S.separator?.ready ? `พร้อมใช้ ทำงานด้วย${{ card: "การ์ดจอ", mlx: "ชิป Apple" }[S.separator.way] || "ซีพียู"}` : `โหลดเองครั้งแรกที่ใช้ ${bytes(S.separator?.size || 0)}`),
+      !S.separator?.no && row("ตัวแยกเสียง", stemState()),
       row("บันทึกปัญหา", "ส่งไฟล์นี้ให้คนดูแลเมื่อมีอะไรผิดปกติ", h("button.soft", { onclick: () => api("log") }, "เปิดบันทึก")),
       h("p.dim.foot", {}, "ใช้ภายใน Originals Studio โหลดเฉพาะงานที่มีสิทธิ์ใช้")]],
   };
@@ -1190,7 +1205,7 @@ function listen() {
       later();
     } else if (kind === "gone") { S.jobs = S.jobs.filter((j) => j.id !== value); later(); }
     else if (kind === "engine") { S.engine = value; drawBanner(); drawNav(); if ($("settings").open) drawSettings(); }
-    else if (kind === "separator") { S.separator = value; if (stemOf(spec)) drawWill(); if ($("settings").open) drawSettings(); }
+    else if (kind === "separator") { S.separator = value; if (stemOf(spec).length) { drawMake(); drawWill(); } if ($("settings").open) drawSettings(); }
     else if (kind === "self") { const was = S.self.ready; S.self = value; drawSelf(was); }
     else if (kind === "settings") applySettings(value);
     else if (kind === "frame") { S.frame = value; drawFrame(); }

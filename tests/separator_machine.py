@@ -39,7 +39,7 @@ def read(p):
 
 print(platform.platform(), platform.machine(), sys.version.split()[0], os.cpu_count(), "cores")
 ffmpeg_setup.install()
-print("ways", separate.ways(), separate.about())
+print("ways", separate.ways(), f"{separate.memory() / separate.GB:.1f} GB", separate.about())
 x = np.clip(np.concatenate([separate.trial(), separate.trial()[:, :300000]], 1).T * 0.7, -1, 1)
 song = HOME / "song.wav"
 with wave.open(str(song), "wb") as w:
@@ -47,7 +47,7 @@ with wave.open(str(song), "wb") as w:
     w.writeframes((x * 32767).astype("<i2").tobytes())
 
 t = time.time()
-req = {"do": "make", "srcs": [{"path": str(song)}], "spec": {"format": "wav", "stem": "both", "depth": 32}, "folder": str(HOME / "out"), "tmp": str(HOME / "work"), "cfg": {}}
+req = {"do": "make", "srcs": [{"path": str(song)}], "spec": {"format": "wav", "stem": "music+voice", "depth": 32}, "folder": str(HOME / "out"), "tmp": str(HOME / "work"), "cfg": {}}
 p = subprocess.run([sys.executable, "-m", "loader.engine", "--light"], input=json.dumps(req) + "\n", capture_output=True, encoding="utf-8", errors="replace", timeout=900)
 said = [json.loads(x) for x in p.stdout.splitlines()]
 print(p.stderr[-3500:])
@@ -60,12 +60,31 @@ if not bad:
     check("as long as the song", music.shape == voice.shape == whole.shape, f"{music.shape} {whole.shape}")
     check("together the song again", np.abs(music + voice - whole).max() < 1e-4)
 
-# the other ways, one by one, whatever was chosen
+
+
+def tried(net, way, name, part="voice"):
+    for f in separate.files(net, [part]):
+        separate.fetch(f, lambda p: None)
+    r = subprocess.run([sys.executable, "-m", "loader.separate", "check", net, way, str(separate.fetch(name, lambda p: None)), part], capture_output=True, encoding="utf-8", errors="replace", timeout=1500)
+    print("way", net, way, part, r.returncode, r.stdout.strip(), r.stderr.strip()[-700:])
+    return r.returncode == 0
+
+
+# every way, one by one, whatever was chosen
 for way, name in separate.ways():
-    lib = separate.fetch(name, lambda p: None)
-    r = subprocess.run([sys.executable, "-m", "loader.separate", "check", way, str(lib)], capture_output=True, encoding="utf-8", errors="replace", timeout=900)
-    print("way", way, r.returncode, r.stdout.strip(), r.stderr.strip()[-700:])
-    if way == "cpu":
-        check("the processor can always do it", r.returncode == 0)
+    ok = tried("polar", way, name)
+    if way != "card":
+        check(f"PolarFormer by {way}", ok)
+        check(f"the small one by {way}", tried("small", way, name, "drums"))
+    if way == "mlx":
+        check("the big one by mlx", all([tried("large", way, name, p) for p in ("voice", "bass")]))
+# a part only Meta's network knows, through the program itself
+if "bass" in sys.argv[1:]:
+    t = time.time()
+    req["spec"]["stem"], req["folder"] = "bass+drums", str(HOME / "out2")
+    p = subprocess.run([sys.executable, "-m", "loader.engine", "--light"], input=json.dumps(req) + "\n", capture_output=True, encoding="utf-8", errors="replace", timeout=1800)
+    said = [json.loads(x) for x in p.stdout.splitlines()]
+    print(p.stderr[-1500:], f"{time.time() - t:.0f} s", separate.state())
+    check("bass and drums", said[-1]["ev"] == "result" and len(said[-1]["value"]["files"]) == 2, said[-1:])
 print("##[notice]all good" if not bad else f"##[error]{bad}")
 sys.exit(bool(bad))

@@ -501,9 +501,9 @@ def single(src, info, item, spec, fmt, tmp, gpu, on, warnings):
     out, mb = tmp / f"out.{ext}", float(spec.get("mb") or 0) if spec.get("size") == "mb" else 0
     if fmt["kind"] == "audio":
         takes, outs = [(None, src, pre, a)], []
-        if spec.get("stem") in ("music", "voice", "both"):
-            from . import separate as S
-            made = S.separate(src, a, dur, spec["stem"], tmp, lambda p, left: E.emit(ev="progress", pct=round(p, 1), eta=round(left), rate=""), lambda s: E.emit(ev="stage", stage=s), sec)
+        from . import separate as S
+        if parts := S.wanted(spec):
+            made = S.separate(src, a, dur, parts, tmp, lambda p, left: E.emit(ev="progress", pct=round(p, 1), eta=round(left), rate=""), lambda s: E.emit(ev="stage", stage=s), sec, spec.get("best"), warnings)
             takes, sec = [(S.NAMES[k], p, [], E.stream(E.ffprobe(p), "audio")) for k, p in made.items()], None
             E.emit(ev="stage", stage="convert")
         for word, file, pre, a in takes:

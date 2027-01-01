@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -487,37 +488,122 @@ def test_stem_for_every_sound_format(tmp_path, monkeypatch):
         assert streams(r["path"])[1][0]["codec_name"] == codec and abs(r["duration"] - 6) < 0.1 and "(Vocals)" in r["path"]
 
 
+@pytest.mark.parametrize("best", [False, True])
+def test_every_part_of_a_song(tmp_path, monkeypatch, best):
+    """Four files, each in its place, in the pieces Meta's networks want."""
+    import numpy as np
+    monkeypatch.setenv("OL_NET", "0.25")
+    src = song(tmp_path, 48000, 31)
+    make(tmp_path, src, {"format": "wav", "stem": "drums+music+bass+voice", "depth": 32, "best": best})
+    files = sorted((tmp_path / "out").iterdir())
+    assert [f.name for f in files] == [f"song48000 ({n}).wav" for n in ("Bass", "Drums", "Instrumental", "Vocals")]
+    x = numbers(src)
+    for f, part in zip(files, (0.25, 0.25, 0.75, 0.25)):
+        y = numbers(f)
+        assert y.shape == x.shape and np.abs(y - x * part)[50:-50].max() < 0.004
+
+
 def test_separator_answers_without_its_engine():
     from loader import separate as P
-    assert P.about()["ready"] is False and P.about()["size"] > 1e8
+    said = P.about()
+    assert said["best"] and set(said["plans"]) == {"voice", "bass", "drums", "voice+bass", "voice+drums", "bass+drums", "voice+bass+drums"}
+    assert said["plans"]["voice"]["net"] == "polar" and said["plans"]["bass"]["net"] == "small" and all(not p["ready"] and p["size"] > 1e8 for p in said["plans"].values())
     assert len(json.loads((P.NET / "trial.json").read_text())) == 1150
     x = P.trial()
     import numpy as np
     z, _ = P.spectrum(x)
     assert np.abs(P.sound(z) - x)[:, 100:-100].max() < 1e-4
+    from loader import fission as F
+    assert np.abs(F.sound(F.spectrum(x[:, :F.N])) - x[:, :F.N]).max() < 1e-4
 
 
-def test_the_processor_takes_over(tmp_path, monkeypatch):
-    """The graphics card gives up in the middle: the song still comes out whole."""
+def test_what_each_computer_uses(tmp_path, monkeypatch):
+    from loader import separate as P
+    monkeypatch.setattr(P, "STATE", tmp_path / "state.json")
+
+    def has(ways, gb):
+        monkeypatch.setattr(P, "ways", lambda: ways)
+        monkeypatch.setattr(P, "memory", lambda: gb * P.GB)
+        return [[x[:2] for x in P.plan(parts, best)] for parts, best in ((["music"], False), (["voice"], True), (["bass"], False), (["drums"], True))]
+    win, mac = [("card", "win"), ("cpu", "win")], [("mlx", "mlx"), ("cpu", "arm")]
+    polar = [("polar", "card"), ("polar", "cpu")]
+    assert has(win, 0.1) == [polar, polar, [("small", "cpu")], [("small", "cpu")]]
+    small = [("small", "card"), ("small", "cpu")]
+    assert has(win, 6) == [[small[0], *polar]] * 2 + [small] * 2
+    assert has(win, 24) == [[small[0], *polar], [("large", "card"), small[0], *polar], small, [("large", "card"), *small]]
+    assert has(mac, 8)[1][0] == ("small", "mlx") and has(mac, 16)[1][0] == ("large", "mlx") and has([("cpu", "intel")], 64)[1] == [("polar", "cpu")]
+    (tmp_path / "state.json").write_text('{"way": "card", "pace": 6.0}')  # from version 2.6
+    assert P.state() == {"polar/card": 0.5}
+    P.keep(**{"bad small/card": time.time()})
+    assert has(win, 24)[0] == polar
+    P.keep(**{"bad small/card": time.time() - 15 * 86400, "large/card": 0.1})
+    assert has(win, 24)[0][0] == ("small", "card") and P.turns(0.1) == 3 and P.turns(1) == P.turns(None) == 1
+    plan = P.about()["plans"]["best:voice+bass"]
+    assert plan["net"] == "large" and abs(plan["pace"] - 0.6) < 1e-9 and not plan["ready"] and plan["size"] > 1.9e9
+
+
+def test_a_big_download_goes_on_where_it_stopped(tmp_path):
+    import hashlib
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from loader.ffmpeg_setup import _fetch
+    data, asked = os.urandom(300_000), []
+
+    class Site(BaseHTTPRequestHandler):
+        def do_GET(self):
+            at = int((self.headers.get("Range") or "bytes=0-")[6:-1])
+            asked.append(at)
+            if at >= len(data):
+                return self.send_error(416)
+            self.send_response(206 if at else 200)
+            self.send_header("Content-Length", str(len(data) - at))
+            self.end_headers()
+            self.wfile.write(data[at:at + 100_000] if len(asked) == 1 else data[at:])
+
+        def log_message(self, *a):
+            pass
+    site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    url, sha, to = f"http://127.0.0.1:{site.server_port}/x", hashlib.sha256(data).hexdigest(), tmp_path / "x"
+    to.write_bytes(data[:50_000])
+    told = []
+    _fetch(url, sha, to, told.append, resume=True)
+    assert to.read_bytes() == data and asked[0] == 50_000 and told[-1] == 100
+    n = len(asked)
+    _fetch(url, sha, to, told.append, resume=True)
+    assert n > 1 and len(asked) == n  # whole already: nothing is asked
+    to.write_bytes(b"?" * 50_000)  # somebody else's beginning
+    _fetch(url, sha, to, told.append, resume=True)
+    assert to.read_bytes() == data
+    site.shutdown()
+
+
+@pytest.mark.parametrize("best", [False, True])
+def test_another_way_takes_over(tmp_path, monkeypatch, best):
+    """The graphics card gives up in the middle: the song still comes out whole, and the page hears of it."""
     import numpy as np
     from loader import separate as P
-    said = []
+    said, warn = [], []
 
-    def network(way, lib):
-        said.append(way)
+    def singer(net, way, lib, parts):
+        said.append((net, way))
         left = [2]
 
         def run(x):
             left[0] -= 1
             if way == "card" and left[0] < 0:
                 raise RuntimeError("device removed")
-            return np.tile(np.array([0.25, 0], np.float32), x.size // 2).reshape(x.shape)
+            return np.stack([x * 0.25] * len(parts))
         return run
-    monkeypatch.setattr(P, "network", network)
+    monkeypatch.delenv("OL_NET", raising=False)
+    monkeypatch.setattr(P, "HERE", tmp_path / "sep")
+    monkeypatch.setattr(P, "STATE", tmp_path / "sep/state.json")
+    monkeypatch.setattr(P, "memory", lambda: 24 * P.GB)
     monkeypatch.setattr(P, "ways", lambda: [("card", "win"), ("cpu", "win")])
-    monkeypatch.setattr(P, "fetch", lambda *a: None)
-    monkeypatch.setattr(P, "keep", lambda **kw: None)
+    monkeypatch.setattr(P, "singer", singer)
+    monkeypatch.setattr(P, "fetch", lambda *a: "lib")
+    monkeypatch.setattr(P, "measure", lambda *a: 0.5)
     src = song(tmp_path, 44100, 45)
-    r = P._separate(network("card", None), "card", src, {"index": 0, "sample_rate": "44100"}, 45, "voice", tmp_path, lambda *a: None, None, {})
+    r = P.separate(src, {"index": 0, "sample_rate": "44100"}, 45, ["voice"], tmp_path, lambda *a: None, lambda s: None, best=best, warn=warn)
     x, v = numbers(src), numbers(r["voice"])
-    assert said == ["card", "cpu"] and x.shape == v.shape and np.abs(v - x / 4)[50:-50].max() < 0.004
+    assert said == [("large", "card")] * best + [("small", "card"), ("polar", "card"), ("polar", "cpu")] and len(warn) == best
+    assert x.shape == v.shape and np.abs(v - x / 4)[50:-50].max() < 0.004

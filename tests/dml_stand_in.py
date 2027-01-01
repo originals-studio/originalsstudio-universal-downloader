@@ -1,4 +1,4 @@
-"""Compares the graph for graphics cards, run by DirectML on Windows' software card, with the processor's answer.  python tests/dml_stand_in.py make | probe NODES | steps | compare"""
+"""Compares the graph for graphics cards, run by DirectML on Windows' software card, with the processor's answer.  python tests/dml_stand_in.py make | probe NODES | steps | compare | fission small|large"""
 import subprocess
 import sys
 import urllib.request
@@ -14,12 +14,38 @@ FRAMES, D = 151, Path("standin")
 if sys.argv[1] == "make":
     D.mkdir(exist_ok=True)
     if not (D / "weights.ckpt").exists():
-        urllib.request.urlretrieve(P.WEIGHTS[0], D / "weights.ckpt")
+        urllib.request.urlretrieve(P.ZF, D / "weights.ckpt")
     subprocess.check_call([sys.executable, str(ROOT / "build/separator/make.py"), str(D / "weights.ckpt"), str(D), str(FRAMES), *sys.argv[2:3]])
-    P.spectrum(P.trial())[1][:FRAMES].astype("<f4").tofile(D / "in.f32")
+    P.spectrum(P.trial())[1][:FRAMES].astype("<f4").tofile(D / "in.sound")
     lib = P.fetch("win", lambda p: None)
     for f in lib.rglob("DirectML.dll"):
         (D / "DirectML.dll").write_bytes(f.read_bytes())
+elif sys.argv[1] == "fission":  # Meta's networks, whole: the program's own steps, with every graph run by DirectML
+    import json
+    import time
+    from loader import fission as F
+    net, parts = sys.argv[2], ["voice"] if sys.argv[2] == "large" else list(P.PACKS)
+    for f in P.files(net, parts):
+        P.fetch(f, lambda p: None)
+    lib = P.fetch("win", lambda p: None)
+    for f in lib.rglob("DirectML.dll"):
+        (D / "DirectML.dll").write_bytes(f.read_bytes())
+
+    def on_card(graph):
+        def run(d):
+            for k, x in d.items():
+                np.ascontiguousarray(x).astype("<f4").tofile(D / f"in.{k}")
+            t = time.time()
+            subprocess.check_call([str(D.absolute() / "run.exe"), str(graph), str(D / "in"), str(D / "out")])
+            print(graph.name, f"{time.time() - t:.0f} s", flush=True)
+            return np.fromfile(D / "out.0", "<f4")
+        return run
+    y = F.Net(P.HERE, net == "large", "card", on_card).sing(P.trial()[:, :F.N], parts)
+    known = json.loads((P.NET / "trial-fission.json").read_text())[net]
+    got, known = np.concatenate([P.loud(x) for x in y]), np.array(sum((known[p] for p in parts), []))
+    like, off = np.corrcoef(got, known)[0, 1], np.abs(got - known).max() / known.max()
+    print("like", like, "off by", off)
+    sys.exit(not (like > 0.999 and off < 0.02))
 elif sys.argv[1] == "probe":  # the graph with more of its steps as answers: the first NODES, or where the blocks end
     import onnx
     m = onnx.load(D / sys.argv[3], load_external_data=False)
@@ -46,7 +72,7 @@ elif sys.argv[1] == "steps":  # where the two part
     made = {x: n for n in m.graph.node for x in n.output}
     s = ort.InferenceSession(str(D / "probe.onnx"), providers=["CPUExecutionProvider"])
     said = 0
-    for k, a in enumerate(s.run(None, {"sound": np.fromfile(D / "in.f32", "<f4").reshape(FRAMES, -1)})):
+    for k, a in enumerate(s.run(None, {"sound": np.fromfile(D / "in.sound", "<f4").reshape(FRAMES, -1)})):
         name = s.get_outputs()[k].name
         a, b = a.astype("f8"), np.fromfile(D / f"probe.{k}", a.dtype).reshape(a.shape).astype("f8")
         off = np.abs(a - b).max() / max(np.abs(a).max(), 1e-9)
@@ -57,7 +83,7 @@ elif sys.argv[1] == "steps":  # where the two part
 else:
     sys.path.insert(0, str(P.HERE / "win-1"))
     import onnxruntime as ort
-    x = np.fromfile(D / "in.f32", "<f4").reshape(FRAMES, -1)
+    x = np.fromfile(D / "in.sound", "<f4").reshape(FRAMES, -1)
     s = ort.InferenceSession(str(D / (sys.argv + ["cpu.onnx"])[2]), providers=["CPUExecutionProvider"])
     a, b = s.run(None, {"sound": x})[0], np.fromfile(D / "out.0", "<f4").reshape(FRAMES, -1)
     like = np.corrcoef(a.ravel(), b.ravel())[0, 1]
