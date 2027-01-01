@@ -226,6 +226,39 @@ def test_join(tmp_path):
     assert abs(f["duration"] - 13) < 0.2
 
 
+@pytest.mark.parametrize("spec", [{"format": "wav"}, {"format": "mp4", "quality": 720, "shape": "9:16"}, {"format": "prores", "quality": 720}])
+def test_join_of_many(tmp_path, monkeypatch, spec):
+    """More files than are held open together: nothing at the seams, and no second encoding."""
+    import numpy as np
+    from loader import engine, local
+    monkeypatch.setattr(engine, "_out", open(os.devnull, "w"))
+    kind, runs, real = local.FORMATS[spec["format"]], [], engine.run_ffmpeg
+    monkeypatch.setattr(engine, "run_ffmpeg", lambda args, *a, **k: (runs.append(list(map(str, args))), real(args, *a, **k)))
+    names = ["deep.wav", "song.mp3", "deep.wav", "song.mp3", "deep.wav"] if spec["format"] == "wav" else ["clip.mp4", "quiet.mp4", "clip.mp4", "phone.mp4", "clip.mp4"]
+    items = [{"path": str(C / n), "section": [0.5, 2]} for n in names]
+    infos = [local.probe_full(x["path"]) for x in items]
+    got = []
+    for most in (99, 2):
+        monkeypatch.setattr(local, "AT_ONCE", most)
+        (tmp_path / str(most)).mkdir()
+        seen = []
+        out = local.join(items, infos, dict(spec), kind, tmp_path / str(most), False, lambda p, s="": seen.append(p), [])
+        assert seen == sorted(seen) and not list(out.parent.glob("part-*"))
+        pcm = np.frombuffer(subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-map", "0:a", "-f", "f32le", "-ac", "2", "-ar", "48000", "-"], capture_output=True).stdout, "<f4")
+        got.append((out, pcm))
+    assert len(runs) == 1 + 3 + 1 and ("-c:v" not in runs[-1] or runs[-1][runs[-1].index("-c:v") + 1] == "copy")
+    (one, a), (many, b) = got
+    n = min(len(a), len(b))
+    assert abs(len(a) - len(b)) < 48000 * 0.05 * 2 and n > 48000 * 7 * 2
+    if spec["format"] == "wav":
+        assert len(a) == len(b) and np.abs(a - b).max() < 1e-4
+    else:
+        assert frames(one) == frames(many)
+        see = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(one), "-i", str(many), "-lavfi", "psnr", "-f", "null", "-"], capture_output=True, text=True).stderr
+        m = re.search(r"min:(\S+)", see)[1]
+        assert m == "inf" or float(m) > 38, m
+
+
 def test_lut(tmp_path):
     cube = tmp_path / "it's a [look], ok.cube"
     cube.write_text("LUT_3D_SIZE 2\n" + "\n".join(f"{1 - r} {1 - g} {1 - b}" for b in (0, 1) for g in (0, 1) for r in (0, 1)) + "\n")

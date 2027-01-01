@@ -699,6 +699,9 @@ def still(src, info, item, spec, fmt, tmp, on):
     raise RuntimeError("no picture there")
 
 
+AT_ONCE = 16  # files held open together
+
+
 def join(items, infos, spec, fmt, tmp, gpu, on, warnings):
     """Several files, one after the other, as one."""
     kind = fmt["kind"]
@@ -730,7 +733,6 @@ def join(items, infos, spec, fmt, tmp, gpu, on, warnings):
             sys.stderr.write(f"not as they are: {e}\n")
     if mode == "copy":
         mode = "h264"
-    args, graph, tied = [], [], ""
     first = vs[0]
     if kind == "video":
         w, h = shown_size(first)
@@ -746,38 +748,64 @@ def join(items, infos, spec, fmt, tmp, gpu, on, warnings):
             spec["quality"] = 720
         W, H = canvas(w, h, spec)
     heard = any(sounds) and not spec.get("mute")
-    for n, (x, i, v, a, sec, ln) in enumerate(zip(items, infos, vs, sounds, secs, lens)):
-        pre = ["-ss", f"{sec[0]:.3f}", "-t", f"{sec[1] - sec[0]:.3f}"] if sec else []
-        args += [*pre, "-i", x["path"]]
-        if kind == "video":
-            f = picture(v, {"shape": "own", **spec} if spec.get("shape") else spec, (W, H), x.get("at"), False)
-            vw, vh = shown_size(v)
-            if abs(vw / vh - W / H) > 0.01 and not spec.get("shape"):  # another shape among them: shown whole, on black
-                f = [*(y for y in f if not y.startswith("scale=")), f"scale={W}:{H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"]
-            graph.append(f"[{n}:{v['index']}]{','.join([*f, f'fps={rate}', 'format=' + ('yuv422p10le' if mode in ('prores', 'proxy') else 'yuv420p'), 'setpts=PTS-STARTPTS'])}[v{n}]")
-            tied += f"[v{n}]"
-        if heard or kind == "audio":
-            turn = loudness(x["path"], pre, int(spec["loud"])) if spec.get("loud") and a else []
-            same = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo"
-            graph.append((f"[{n}:{a['index']}]{','.join([*turn, same])},apad,atrim=0:{ln:.4f}" if a else f"anullsrc=r=48000:cl=stereo,atrim=0:{ln:.4f}") + f",asetpts=PTS-STARTPTS[a{n}]")
-            tied += f"[a{n}]"
     has = heard or kind == "audio"
-    graph.append(f"{tied}concat=n={len(items)}:v={int(kind == 'video')}:a={int(has)}{'[v]' if kind == 'video' else ''}{'[a]' if has else ''}")
-    args += ["-filter_complex", ";".join(graph)]
+    bt = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", *(["-tag:v", "hvc1"] if mode == "hevc" else [])]
+    see = {**first, "pix_fmt": "yuv420p", "tags": {}} if first else None
+
+    def put(at, snd, end, on, gpu):
+        """The files from at[0] up to at[1], one after the other. Picture and sound are made once, here."""
+        args, graph, tied = [], [], ""
+        for n, k in enumerate(range(*at)):
+            x, v, a, sec, ln = items[k], vs[k], sounds[k], secs[k], lens[k]
+            pre = ["-ss", f"{sec[0]:.3f}", "-t", f"{sec[1] - sec[0]:.3f}"] if sec else []
+            args += [*pre, "-i", x["path"]]
+            if kind == "video":
+                f = picture(v, {"shape": "own", **spec} if spec.get("shape") else spec, (W, H), x.get("at"), False)
+                vw, vh = shown_size(v)
+                if abs(vw / vh - W / H) > 0.01 and not spec.get("shape"):  # another shape among them: shown whole, on black
+                    f = [*(y for y in f if not y.startswith("scale=")), f"scale={W}:{H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"]
+                graph.append(f"[{n}:{v['index']}]{','.join([*f, f'fps={rate}', 'format=' + ('yuv422p10le' if mode in ('prores', 'proxy') else 'yuv420p'), 'setpts=PTS-STARTPTS'])}[v{n}]")
+                tied += f"[v{n}]"
+            if has:
+                turn = loudness(x["path"], pre, int(spec["loud"])) if spec.get("loud") and a else []
+                same = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo"
+                graph.append((f"[{n}:{a['index']}]{','.join([*turn, same])},apad,atrim=0:{ln:.4f}" if a else f"anullsrc=r=48000:cl=stereo,atrim=0:{ln:.4f}") + f",asetpts=PTS-STARTPTS[a{n}]")
+                tied += f"[a{n}]"
+        graph.append(f"{tied}concat=n={at[1] - at[0]}:v={int(kind == 'video')}:a={int(has)}{'[v]' if kind == 'video' else ''}{'[a]' if has else ''}")
+        args += ["-filter_complex", ";".join(graph)]
+        see_ = ["-map", "[v]", *coder(mode, see, spec, (W, H), gpu, kbps), *bt] if kind == "video" else []
+        E.run_ffmpeg([*args, *see_, *(["-map", "[a]", *snd] if has else []), *end], sum(lens[slice(*at)]), on, cwd=tmp)
+
     pcm = {"codec_name": "joined", "sample_rate": "48000", "sample_fmt": "fltp", "channels": 2}
     amode = F_amode(spec, fmt) if kind == "video" else fmt["a"]
     amode = {"copy": "aac" if ext == "mkv" else "pcm"}.get(amode, amode)
-    snd = ["-map", "[a]", *E.audio_args(amode, pcm, spec, ext, None)] if has else []
+    snd = E.audio_args(amode, pcm, spec, ext, None) if has else []
     end = [*(["-id3v2_version", "3"] if ext == "mp3" else []), *E.index_first(ext, total, first if kind == "video" else None, pcm), out]
-    if kind == "audio":
-        E.run_ffmpeg([*args, *snd, *end], total, on, cwd=tmp)
-        return out
-    bt = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", *(["-tag:v", "hvc1"] if mode == "hevc" else [])]
-    see = {**first, "pix_fmt": "yuv420p", "tags": {}}
+
+    def all_(gpu):
+        if len(items) <= AT_ONCE:
+            return put((0, len(items)), snd, end, on, gpu)
+        # too many to hold open together (and Windows takes no command longer than 32,767 letters): a few at a time, then side by side as they are
+        step, parts, gone = AT_ONCE, [], 0.0
+        box = "mov" if kind == "audio" or mode in ("h264", "hevc", "prores", "proxy") else "mkv"
+        for k in range(0, len(items), step):
+            at, name = (k, min(len(items), k + step)), f"part-{k}.{box}"
+            share = sum(lens[slice(*at)])
+            put(at, ["-c:a", "pcm_f32le"], [tmp / name], lambda p, s="": on((gone + share * p / 100) / total * 96, s), gpu)
+            parts.append(name)
+            gone += share
+        made = [probe_full(tmp / x) for x in parts]
+        if kind == "video" and len({E.stream(i, "video").get("extradata_hash") for i in made}) > 1:
+            raise RuntimeError("the parts do not fit together")
+        (tmp / "parts.txt").write_text("".join(f"file {x}\n" for x in parts), "utf-8")
+        E.run_ffmpeg(["-f", "concat", "-i", "parts.txt", *(["-map", "0:v:0", "-c:v", "copy", *(["-tag:v", "hvc1"] if mode == "hevc" and ext != "mkv" else [])] if kind == "video" else []),
+                      *(["-map", "0:a:0", *snd] if has else []), *end], total, lambda p, s="": on(96 + p * 0.04, s), cwd=tmp)
+        for x in parts:
+            (tmp / x).unlink(missing_ok=True)
     try:
-        E.run_ffmpeg([*args, "-map", "[v]", *coder(mode, see, spec, (W, H), gpu, kbps), *bt, *snd, *end], total, on, cwd=tmp)
+        all_(gpu)
     except RuntimeError:
-        if not gpu or mode not in ("h264", "hevc"):
+        if not gpu or kind != "video" or mode not in ("h264", "hevc"):
             raise
-        E.run_ffmpeg([*args, "-map", "[v]", *coder(mode, see, spec, (W, H), False, kbps), *bt, *snd, *end], total, on, cwd=tmp)
+        all_(False)
     return out
