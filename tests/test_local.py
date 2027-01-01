@@ -550,6 +550,17 @@ def test_separator_answers_without_its_engine():
     assert np.abs(F.sound(F.spectrum(x[:, :F.N])) - x[:, :F.N]).max() < 1e-4
 
 
+def test_the_trial_is_a_song_with_a_voice_in_it():
+    """What is compared has to be heard: next to silence any card would look wrong, and a dead one right."""
+    import numpy as np
+    from loader import fission as F
+    from loader import separate as P
+    x, known = F.trial(), json.loads((P.NET / "trial-fission.json").read_text())
+    assert x.shape == (2, F.N) and np.abs(x).max() < 1.5
+    for net in ("small", "large"):
+        assert all(max(known[net][p]) > 0.3 * P.loud(x).max() for p in ("voice", "bass", "drums"))
+
+
 def test_what_each_computer_uses(tmp_path, monkeypatch):
     from loader import separate as P
     monkeypatch.setattr(P, "STATE", tmp_path / "state.json")
@@ -567,9 +578,11 @@ def test_what_each_computer_uses(tmp_path, monkeypatch):
     assert has(mac, 8)[1][0] == ("small", "mlx") and has(mac, 16)[1][0] == ("large", "mlx") and has([("cpu", "intel")], 64)[1] == [("polar", "cpu")]
     (tmp_path / "state.json").write_text('{"way": "card", "pace": 6.0}')  # from version 2.6
     assert P.state() == {"polar/card": 0.5}
-    P.keep(**{"bad small/card": time.time()})
+    P.keep(**{"bad small/card": time.time()})  # 2.7.1 turned good cards away: they are tried again
+    assert has(win, 24)[0] == [small[0], *polar]
+    P.keep(**{"failed small/card": time.time()})
     assert has(win, 24)[0] == polar
-    P.keep(**{"bad small/card": time.time() - 15 * 86400, "large/card": 0.1})
+    P.keep(**{"failed small/card": time.time() - 15 * 86400, "large/card": 0.1})
     assert has(win, 24)[0][0] == ("small", "card") and P.turns(0.1) == 3 and P.turns(1) == P.turns(None) == 1
     plan = P.about()["plans"]["best:voice+bass"]
     assert plan["net"] == "large" and abs(plan["pace"] - 0.6) < 1e-9 and not plan["ready"] and plan["size"] > 1.9e9

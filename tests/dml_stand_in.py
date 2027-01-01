@@ -58,7 +58,7 @@ elif sys.argv[1] == "fission":  # Meta's networks, whole: the program's own step
         for name, a in cpu.items():
             b = card[name].reshape(a.shape)
             print(name, "dB", db(a, b), "most", float(np.abs(a - b).max()), "of", float(np.abs(a).max()), "each", [db(u, v) for u, v in zip(a, b)])
-    x = P.trial()[:, :F.N]
+    x = F.trial()
     if parts == ["heard"]:  # the encoder alone
         F.Net(P.HERE, True, "card", on_card).net("e", "large-e.bin")({"mel": F.mel(x)})
         sys.path.insert(0, str(lib))

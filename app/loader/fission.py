@@ -156,6 +156,39 @@ def given(z):
     return np.stack([z.real, z.imag], 2).reshape(-1, FRAMES, BINS).astype(np.float32)
 
 
+def _soft(x, sec):
+    """Every sudden change takes about so many seconds."""
+    return np.fft.irfft(np.fft.rfft(x) * np.exp(-(np.fft.rfftfreq(N, 1 / RATE) * sec * 2) ** 2), N)
+
+
+@lru_cache
+def trial():
+    """A made-up song that is the same on every computer. Somebody sings in it as people do: words, breath, a voice that trembles.
+    The networks take that out as a voice; of plainer singing the big one hears nothing, and silence proves nothing."""
+    t, r = np.arange(N) / RATE, np.random.RandomState(3)
+    on = np.array([0, .34, .62, 1, 1.9, 2.2, 2.5, 2.9, 3.9, 4.2, 4.5, 4.8, 5.3, 6.1, 6.4, 6.7, 7.1])
+    off = np.array([.3, .58, .94, 1.7, 2.15, 2.45, 2.82, 3.7, 4.15, 4.45, 4.75, 5.2, 5.9, 6.35, 6.65, 7, 7.85])
+    k = np.searchsorted(on, t, "right") - 1
+    note = 220 * 2 ** (np.array([0, 2, 3, 7, 5, 3, 2, 0, 3, 5, 7, 8, 7, 5, 3, 2, 0]) / 12)
+    vowel = {"a": (800, 1150, 2900, 3900, 4950), "e": (400, 2000, 2800, 3600, 4950), "i": (300, 2400, 3000, 3700, 4950), "o": (450, 800, 2830, 3800, 4950), "u": (325, 700, 2700, 3800, 4950)}
+    mouth = np.array([vowel[x] for x in "aieoaueioaeiaoeia"], float)
+    pitch = _soft(note[k], 0.03) * (1 + 0.012 * np.sin(2 * np.pi * 5.6 * t + 0.5) * np.clip((t - on[k] - 0.2) * 4, 0, 1) + 0.24 * _soft(r.randn(N), 0.01))
+    at, angle, y = [_soft(mouth[k, i], 0.03) for i in range(5)], 2 * np.pi * np.cumsum(pitch) / RATE, 0
+    for h in range(1, 45):
+        y = y + np.sin(h * angle) * sum(g / (1 + ((h * pitch - a) / wide) ** 2) for g, wide, a in zip((1, 0.5, 0.25, 0.18, 0.1), (80, 95, 120, 140, 160), at)) / h ** 0.35 * (h * pitch < 12000)
+    air = r.randn(N)
+    hiss = air - _soft(air, 0.00006)
+    open_ = _soft(((t > on[k] + 0.05) & (t < off[k])).astype(float), 0.02).clip(0)
+    s = _soft(((t < on[k] + 0.07) & np.isin(k, [0, 2, 4, 7, 9, 12, 14])).astype(float), 0.01).clip(0)
+    breath = _soft((abs(t % 4 - 3.81) < 0.09).astype(float), 0.03).clip(0)
+    y = y * open_ * (1 + 4.5 * _soft(r.randn(N), 0.02)) + 0.015 * open_ * (air - _soft(air, 0.0003)) + (0.35 * s + 0.05 * breath) * hiss
+    sung = y.copy()
+    for late, g in ((0.031, 0.25), (0.047, 0.2), (0.071, 0.16), (0.113, 0.1), (0.171, 0.07)):  # a small room
+        sung[int(late * RATE):] += g * y[:-int(late * RATE)]
+    drum = np.random.RandomState(7).randn(2, N) * 0.3 * np.exp(-(t * 2.5 % 1) * 18)
+    return (sung * 0.125 / np.sqrt((sung ** 2).mean()) + drum + 0.15 * np.sin(2 * np.pi * 55 * t)).astype(np.float32)
+
+
 def _graph(here, name, pack):
     """The steps lie beside the weights they read. The big model's three networks share theirs."""
     to = here / (name if pack in ("small.bin", "large-e.bin", "large-v.bin") else name.replace("-s", "-" + pack[6]))

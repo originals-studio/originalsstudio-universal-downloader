@@ -179,11 +179,11 @@ def plan(parts, best=False):
     else:
         out.append(("small", *have[-1]))
     s = state()
-    return [x for x in out if time.time() - s.get(f"bad {x[0]}/{x[1]}", 0) > 14 * 86400] or out[-1:]
+    return [x for x in out if time.time() - s.get(f"failed {x[0]}/{x[1]}", 0) > 14 * 86400] or out[-1:]
 
 
 def state():
-    """network/way -> how many seconds of work a second of song took, for one part; "bad network/way" -> when it failed"""
+    """network/way -> how many seconds of work a second of song took, for one part; "failed network/way" -> when it did ("bad", as 2.7.1 wrote it, no longer counts: its trial turned good cards away)"""
     try:
         s = json.loads(STATE.read_text("utf-8"))
         return {f"polar/{s['way']}": s["pace"] / HOP} if "way" in s else s  # as 2.6 wrote it
@@ -444,9 +444,9 @@ def check(net, way, lib, part="voice"):
             return blocks(n(x))
         known, off = json.loads((NET / "trial.json").read_text("utf-8")), 0.02
     else:
-        from .fission import N as n
+        from .fission import trial as song
         parts = [part] if net == "large" else list(PACKS)  # the small one finds all of them in one go
-        do, x = singer(net, way, lib, parts), trial()[:, :n]
+        do, x = singer(net, way, lib, parts), song()
 
         def ask():
             return np.concatenate([loud(y) for y in do(x)])
@@ -485,7 +485,7 @@ def choose(todo, parts, coming, note):
         if pace is None:
             note("try")
             pace = measure(net, way, lib, heard(parts)[0])
-            keep(**({f"{net}/{way}": pace} if pace is not None else {f"bad {net}/{way}": time.time()}))
+            keep(**({f"{net}/{way}": pace} if pace is not None else {f"failed {net}/{way}": time.time()}))
         if pace is None:
             continue
         if slow and slow[0] <= pace:
