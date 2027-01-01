@@ -750,6 +750,7 @@ const strand = (() => {
   const wave = { bass: (u) => 0.85 * Math.sin(4 * Math.PI * u), music: (u) => 0.5 * Math.sin(6 * Math.PI * u + 1) + 0.32 * Math.sin(14 * Math.PI * u), voice: (u) => Math.sin(26 * Math.PI * u) * (0.12 + 0.78 * Math.sin(2 * Math.PI * u) ** 2), drums: (u) => { const t = (u * 6) % 1; return 1.15 * Math.exp(-5.5 * t) * Math.sin(9 * Math.PI * t) * (Math.floor(u * 6) % 2 ? 0.6 : 1); } }, made = {};
   return (k) => { if (!made[k]) { let d = ""; for (let i = 0; i <= 480; i++) d += (i ? "L" : "M") + (i * 1.25).toFixed(1) + " " + (24 - 19 * wave[k]((i % 240) / 240)).toFixed(1); made[k] = `<svg viewBox="0 0 600 48" preserveAspectRatio="none" fill="none" stroke="currentColor" stroke-linejoin="round"><path d="${d}" stroke-width="7" opacity=".16"/><path d="${d}" stroke-width="1.800"/></svg>`; } const i = document.createElement("i"); i.dataset.k = k; i.innerHTML = made[k]; return i; };
 })();
+const strands = (shown, all) => h("div.strands", { "aria-hidden": "true" }, Object.keys(STEMS).filter((k) => all || shown.includes(k)).map((k) => { const s = strand(k); s.className = shown.includes(k) ? "s on" : "s"; s.style.setProperty("--c", `var(--c${SOUND[k][1]})`); return s; }));
 /** The whole song, or the song in its parts. */
 const apart = (set) => {
   if (S.separator?.no) return false;
@@ -757,17 +758,17 @@ const apart = (set) => {
   const flip = (k) => { const next = Object.keys(STEMS).filter((x) => on.includes(x) !== (x === k)); next.length ? set({ stem: next.join("+") }) : toast("เลือกไว้อย่างน้อยหนึ่งเสียง"); }, colour = (k) => ({ "--c": `var(--c${SOUND[k][1]})` });
   const way = (split, n, name, more) => h("button", { "data-k": split ? "split" : "whole", "aria-pressed": String(split === open), "aria-expanded": split && String(open), onclick: () => { if (split === open) return; if (open) stemWas = spec.stem; set({ stem: split ? stemWas : undefined }); } }, icon(n), h("b", {}, name), h("span", {}, more));
   return h("div.apart" + (open ? ".on" : ""), { "data-k": "stem" }, h("div.ways", { role: "group", "aria-label": "โหลดทั้งเพลงหรือแยกเสียง" }, way(false, "song", verb, "ครบทั้งเพลง"), way(true, "split", "แยกเสียง", "เลือกเฉพาะเสียง")),
-    h("div.fold", {}, h("div.in", {}, h("div.split", {}, h("div.strands", { "aria-hidden": "true" }, Object.keys(STEMS).map((k) => { const s = strand(k); s.className = shown.includes(k) ? "s on" : "s"; for (const [p, v] of Object.entries(colour(k))) s.style.setProperty(p, v); return s; })),
+    h("div.fold", {}, h("div.in", {}, h("div.split", {}, h("div.halo"), strands(shown, true),
       h("div.parts", { id: "stem", role: "group", "aria-label": "เสียงที่ต้องการ เลือกได้หลายอย่าง" }, Object.entries(STEMS).map(([k, name]) => h("button", { "data-k": "s-" + k, "aria-pressed": String(shown.includes(k)), title: SOUND[k][2], style: colour(k), onclick: () => flip(k) }, icon(SOUND[k][0]), name))),
       seg("best", [["", "คุณภาพปกติ"], ["1", "คุณภาพสูงสุด"]], spec.best && !why ? "1" : "", (v) => v && why ? toast(`คุณภาพสูงสุด${why}`) : set({ best: v ? true : undefined }), "คุณภาพการแยก"), why && h("p.dim.why", {}, `คุณภาพสูงสุด${why}`)))));
 };
 /** Border Glow of React Bits: the edge of the card lights up where the pointer is near it. */
 let glowing = null;
 addEventListener("pointermove", (e) => {
-  const el = e.target.closest?.(".split"); if (glowing && glowing !== el) glowing.style.setProperty("--near", 0);
+  const el = e.target.closest?.(".split")?.firstChild; if (glowing && glowing !== el) glowing.style.setProperty("--near", 0);
   glowing = el; if (!el || calm.matches) return;
-  const r = el.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * 2 - 1, y = (e.clientY - r.top) / r.height * 2 - 1;
-  el.style.setProperty("--turn", (Math.atan2(y * r.height, x * r.width) * 180 / Math.PI + 90).toFixed(1) + "deg"); el.style.setProperty("--near", Math.max(0, (Math.max(Math.abs(x), Math.abs(y)) - .35) / .65).toFixed(2));
+  const r = el.getBoundingClientRect(), x = e.clientX - r.left - r.width / 2, y = e.clientY - r.top - r.height / 2;  // on the light alone, so nothing else in the card is worked out again
+  el.style.setProperty("--turn", (Math.atan2(y, x) * 180 / Math.PI + 90).toFixed(1) + "deg"); el.style.setProperty("--near", Math.max(0, (Math.max(Math.abs(x / r.width), Math.abs(y / r.height)) * 2 - .35) / .6).toFixed(2));
 }, { passive: true });
 /** What a separated sound weighs: always made anew. */
 const stemSize = (sp, len) => len * ({ wav: 6 * 48000, aiff: 6 * 48000, flac: 3.6 * 48000, alac: 3.7 * 48000, orig: 8 * 48000 }[sp.format] ?? (sp.abit || (sp.format === "opus" ? 192 : sp.format === "ogg" ? 256 : 320)) * 125) * stemsIn(sp.stem).length * (sp.depth && ["wav", "aiff", "flac", "alac"].includes(sp.format) ? sp.depth / 24 : 1) * (sp.rate ? sp.rate / 48000 : 1);
@@ -1102,7 +1103,7 @@ function doing(j) {
   return [(STAGE[j.stage] || "เตรียม") + (j.pct ? ` ${Math.floor(j.pct)}%` : ""), ["download", "both"].includes(j.stage) && j.speed && bytes(j.speed) + "/วินาที", j.eta > 1 && "เหลือ " + clock(j.eta)].filter(Boolean).join(" · ");
 }
 function drawCard(j) {
-  let c = cards.get(j.id); const sig = [j.status, j.title, j.thumb, j.error?.msg, j.files.length, j.tries, j.project].join("|");
+  let c = cards.get(j.id); const sig = [j.status, j.stage === "stems" && j.status === "running", j.title, j.thumb, j.error?.msg, j.files.length, j.tries, j.project].join("|");
   if (!c || c.sig !== sig) {
     let el = card(j); if (c) { morph(c.el, el); el = c.el; }
     c = { el, sig, meter: el.querySelector(".meter"), text: el.querySelector(".doing") }; cards.set(j.id, c);
@@ -1122,6 +1123,7 @@ function card(j) {
   const acts = st === "done" ? [btn("folder", "เปิดโฟลเดอร์", () => run("reveal", { path: main.path })), more] : [LIVE.includes(st) ? btn("pause", j.srcs ? "หยุดไว้" : "พัก", () => act(j, "pause")) : btn(st === "paused" && !j.srcs ? "play" : "retry", st === "paused" ? goOn(j) : "ลองใหม่", () => act(j, "retry")), btn("x", st === "error" ? "เอาออกจากรายการ" : "ยกเลิก", () => drop(now()))];
   const grab = S.native && st === "done" ? (e) => { dragged = false; if (e.button || e.target.closest(".acts")) return; const x = e.clientX, y = e.clientY, off = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", off); };
     const mv = (m) => { if (Math.hypot(m.clientX - x, m.clientY - y) > 7) { off(); dragged = true; api("drag", { id: j.id }).then(() => dispatchEvent(new PointerEvent("pointerup"))); } }; addEventListener("pointermove", mv); addEventListener("pointerup", off); } : null, tip = S.native ? "เปิดไฟล์ หรือลากไปวางในโปรแกรมอื่น" : "เปิดไฟล์";
+  if (st === "running" && j.stage === "stems") thumb.append(strands(stemsIn(j.spec.stem)));
   const face = [...thumb.childNodes], meter = ["running", "paused"].includes(st) && h("div.meter", { role: "progressbar", "aria-label": j.title, "aria-valuemin": "0", "aria-valuemax": "100" }, h("div"));
   return h("div.clip." + st + (j.spec.stem ? ".parted" : ""), { role: "row", "data-id": j.id, "aria-selected": String(cur === j.id), onpointerdown: grab, onclick: (e) => { if (!e.target.closest("button")) { select(j.id); $("list").focus({ preventScroll: true }); } }, ondblclick: (e) => { if (!e.target.closest("button")) openFile(now()); },
     oncontextmenu: (e) => { e.preventDefault(); select(j.id); menu(e.clientX, e.clientY, choices(now())); } },

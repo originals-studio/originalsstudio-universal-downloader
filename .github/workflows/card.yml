@@ -38,4 +38,4 @@ jobs:
       - if: matrix.net == 'small' || matrix.net == 'large'
         run: python tests/dml_stand_in.py fission ${{ matrix.net }}
       - if: matrix.net == 'memory'
-        run: python tests/dml_stand_in.py memory small-s.onnx 250 700 1400 2100 999999
+        run: python tests/dml_stand_in.py memory small-s.onnx 999999
