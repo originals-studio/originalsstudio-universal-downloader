@@ -136,6 +136,10 @@ def native_window(app, url):
     w.events.maximized += lambda: big.__setitem__(0, True)
     w.events.restored += lambda: big.__setitem__(0, False)
     w.events.resized += lambda a, b: app.framed()
+    if WIN:
+        w.events.minimized += lambda: frame.rest(w, True)
+        w.events.maximized += lambda: frame.rest(w, False)
+        w.events.restored += lambda: frame.rest(w, False)
 
     def watch():
         before = None

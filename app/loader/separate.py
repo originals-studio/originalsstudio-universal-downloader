@@ -497,8 +497,11 @@ def singer(net, way, lib, parts=("voice",)):
     if str(lib) not in sys.path:
         sys.path.insert(0, str(lib))
     n = fission.Net(HERE, net == "large", way, lambda g: opened(g, way), turns(state().get(f"{net}/{way}")) if net == "large" else 1)
-    n.ready(parts)
-    return lambda x: n.sing(x, list(parts))
+
+    def do(x):
+        return n.sing(x, list(parts))
+    do.net = n
+    return do
 
 
 def network(way, lib):
@@ -556,6 +559,7 @@ def check(net, way, lib, part="voice"):
         from .fission import trial as song
         parts = [part] if net == "large" else list(PACKS)  # the small one finds all of them in one go
         do, x = singer(net, way, lib, parts), song()
+        do.net.ready(parts)
 
         def ask():
             return np.concatenate([loud(y) for y in do(x)])
@@ -747,6 +751,59 @@ def separate(src, stream, seconds, parts, tmp, on, note, section=None, best=Fals
                     todo = [x for x in plan(parts) if x[:2] != (net, way)]
 
 
+def weighs():
+    """What this process holds in memory now and held at most, in GB, for the log."""
+    try:
+        if WIN:
+            class Told(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS_EX
+                _fields_ = [("size", ctypes.c_uint), ("faults", ctypes.c_uint), *((k, ctypes.c_size_t) for k in ("most", "now", "a", "b", "c", "d", "paged", "most_paged", "own"))]
+            k, t = ctypes.WinDLL("kernel32"), Told()
+            k.GetCurrentProcess.restype, k.K32GetProcessMemoryInfo.argtypes = ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+            t.size = ctypes.sizeof(t)
+            k.K32GetProcessMemoryInfo(k.GetCurrentProcess(), ctypes.byref(t), t.size)
+            return f"{t.now / GB:.2f} GB, most {t.most / GB:.2f}, its own {t.own / GB:.2f}"
+        import resource
+        return f"most {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (GB if MAC else GB / 1024):.2f} GB"
+    except Exception as e:
+        return repr(e)
+
+
+BUNDLE = 40  # so many pieces are on the drive at a time: four and a half minutes of a song
+
+
+def bundle(net, size, parts, tmp):
+    """How many pieces can wait on the drive while one network after the other goes over them. 0: no room for that, both stay in memory."""
+    from .fission import HEARD, N as n, told
+    layers = told()["shapes"][net]["depth"] + 1
+    each = 8 * (size + n * (1 + len(parts))) + layers * HEARD
+    k = min(BUNDLE, int((shutil.disk_usage(tmp).free - GB) / 3 / each))
+    return k if k >= 8 else 0
+
+
+class Clock:
+    """How far the work is, with two kinds of steps that take unlike long: listening, and finding the parts."""
+
+    def __init__(self, each, ratio, known, on):
+        self.each, self.ratio, self.known, self.on, self.took, self.done, self.most = each, ratio, known, on, ([], []), [0, 0], 0
+
+    def paces(self):
+        a = float(np.median(self.took[0])) if self.took[0] else 0
+        # until the first of the second kind is done: what the last song took, or a guess
+        return a, float(np.median(self.took[1])) if self.took[1] else max(a, (self.known - self.each[0] * a) / self.each[1]) if self.known else a * self.ratio
+
+    def tell(self, kind, sec, pieces):
+        self.took[kind].append(sec)
+        self.step(kind, 1, pieces)
+
+    def step(self, kind, n, pieces):
+        self.done[kind] += n
+        p = self.paces()
+        past, left = sum(d * x for d, x in zip(self.done, p)), sum(max(0, pieces * e - d) * x for e, d, x in zip(self.each, self.done, p))
+        if past:
+            self.most = max(self.most, past / (past + left) * 100)
+            self.on(min(99.5, self.most), left)
+
+
 def _separate(do, net, way, src, stream, seconds, parts, tmp, on, section):
     block, step, lead, fade = PIECES[net]
     rate = int(stream.get("sample_rate") or RATE)
@@ -755,13 +812,18 @@ def _separate(do, net, way, src, stream, seconds, parts, tmp, on, section):
     pieces = max(1, int(np.ceil((seconds - fade) / step)))
     size, hop, lead, fade = round(block * rate), round(step * rate), round(lead * rate), round(fade * rate)
     up, need = np.linspace(0, 1, fade, dtype=np.float32), heard(parts)
+    nets = getattr(do, "net", None)
+    many, shelf = bundle(net, size, need, tmp) if nets else 0, None
+    of_part = len(need) * nets.turns if nets and net == "large" else 1  # the pace is kept for one part and one look
     cut = ["-ss", f"{section[0]:.3f}", "-t", f"{section[1] - section[0]:.3f}"] if section else []
     p = subprocess.Popen([tool("ffmpeg"), "-v", "error", "-nostdin", *cut, "-i", str(src), "-map", f"0:{stream['index']}", "-ac", "2", "-ar", str(rate), "-f", "f32le", "-"],
                          stdout=subprocess.PIPE, stderr=sys.stderr, stdin=subprocess.DEVNULL, **NO_WINDOW)
     out = {k: Wave(tmp / f"{k}.wav", rate) for k in parts}
-    buf, end, before, took = np.zeros((2, lead), np.float32), None, None, []
-    k, told = 0, 0
-    try:
+    took = []
+
+    def windows():
+        """The song in pieces: (sound, where it ends if it is the last)"""
+        buf, end = np.zeros((2, lead), np.float32), None
         while True:
             while end is None and buf.shape[1] < size:
                 raw = p.stdout.read((size - buf.shape[1]) * 8)
@@ -772,40 +834,86 @@ def _separate(do, net, way, src, stream, seconds, parts, tmp, on, section):
                     if p.wait():
                         raise RuntimeError("ffmpeg: the sound could not be read")
             last = end is not None and end <= lead + hop + fade  # all that is left fits into this piece
-            x = buf if buf.shape[1] >= size else np.pad(buf, ((0, 0), (0, size - buf.shape[1])))
+            yield buf if buf.shape[1] >= size else np.pad(buf, ((0, 0), (0, size - buf.shape[1]))), end if last else None
+            if last:
+                return
+            buf = buf[:, hop:]
+            end = end - hop if end is not None else None
+
+    def silent(x):
+        return np.abs(x).max() < 1e-5
+
+    def nothing(x):
+        return np.zeros((len(need), *x.shape), np.float32)
+
+    def whole(v):
+        if not np.isfinite(v).all():
+            raise RuntimeError("not a number")
+        return np.stack([resize(y, size) for y in v])
+
+    def one_by_one():
+        nonlocal pieces
+        if nets:
+            nets.ready(need)
+        most = 0
+        for k, (x, end) in enumerate(windows(), 1):
             t = time.time()
-            if np.abs(x).max() < 1e-5:
-                v = np.zeros((len(need), *x.shape), np.float32)
+            if silent(x):
+                v = nothing(x)
             else:
-                v = do(resize(x, round(block * RATE)))
-                if not np.isfinite(v).all():
-                    raise RuntimeError("not a number")
-                v = np.stack([resize(y, size) for y in v])
+                v = whole(do(resize(x, round(block * RATE))))
                 took.append(time.time() - t)
+            yield x, v, end
+            pieces = max(pieces, k + (end is None))
+            most = max(most, k / pieces * 100)
+            on(min(99.5, most), (pieces - k) * float(np.median(took[-5:])) if took else 0)
+
+    def in_bundles():
+        """Listens to many pieces first, then finds the parts in them: the networks never lie in memory together."""
+        nonlocal pieces, shelf
+        from .fission import Shelf
+        *each, ratio = nets.work(need)
+        clock, seen, all_, ended = Clock(each, ratio, state().get(f"{net}/{way}", 0) * step * of_part, on), 0, windows(), False
+        while not ended:
+            shelf, ends = Shelf(tmp / "pieces"), []
+            for x, end in all_:
+                i = len(ends)
+                ends.append(end)
+                shelf["whole", i], shelf["x", i] = x, None if silent(x) else resize(x, round(block * RATE))
+                ended = end is not None
+                if ended or len(ends) == many:
+                    break
+            seen += len(ends)
+            pieces = max(pieces, seen + (not ended))
+            for kind in (0, 1):
+                clock.step(kind, each[kind] * sum(shelf["x", i] is None for i in range(len(ends))), pieces)
+            nets.sing_all(shelf, len(ends), need, lambda kind, sec: clock.tell(kind, sec, pieces))
+            for i, end in enumerate(ends):
+                x = shelf.take("whole", i)
+                yield x, nothing(x) if shelf["x", i] is None else whole(np.stack([shelf.take(k, i) for k in need])), end
+            shelf.clear()
+        took.extend([sum(e * s for e, s in zip(each, clock.paces()))] * len(clock.took[1]))
+
+    before = None
+    try:
+        for x, v, end in in_bundles() if many else one_by_one():
             if before is not None:
                 v[..., lead:lead + fade] = before * (1 - up) + v[..., lead:lead + fade] * up
-            stop = end if last else lead + hop
+            stop = lead + hop if end is None else end
             before = v[..., lead + hop:lead + hop + fade].copy()
             for name, w in out.items():
                 w.write(x[:, lead:stop] - v[0][:, lead:stop] if name == "music" else v[need.index(name)][:, lead:stop])
-            k += 1
-            pieces = max(pieces, k + (not last))
-            told = max(told, k / pieces * 100)
-            on(min(99.5, told), (pieces - k) * float(np.median(took[-5:])) if took else 0)
-            if last:
-                break
-            buf = buf[:, hop:]
-            end = end - hop if end is not None else None
     finally:
         p.stdout.close()
         if p.poll() is None:
             p.kill()
         for w in out.values():
             w.close()
+        if shelf:
+            shelf.clear()
+    sys.stderr.write(f"separator: {net} on {way}, {many or 'no'} pieces at a time, memory {weighs()}\n")
     if len(took) > 1 and way != "test":
-        pace = float(np.median(took)) / step
-        was = state().get(f"{net}/{way}", 0)
-        keep(**{f"{net}/{way}": pace / len(need) / turns(was) if net == "large" else pace})
+        keep(**{f"{net}/{way}": float(np.median(took)) / step / of_part})
     peak = max(w.peak for w in out.values())
     if peak > 1:  # all by the same, so that together they are still the song
         for w in out.values():

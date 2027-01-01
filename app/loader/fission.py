@@ -4,12 +4,14 @@ An encoder listens to the whole as a musician would; a second network, told what
 spectrum. The steps around the two networks are Meta's own (stem_fission/pipeline.py), written for numpy: no PyTorch to install.
 The small model gives every part at once. The big one has a network for each, and can look at its own answer again.
 """
+import gc
 import hashlib
 import io
 import json
 import pickle
 import shutil
 import struct
+import time
 import zipfile
 from functools import lru_cache
 from pathlib import Path
@@ -20,6 +22,7 @@ from .separate import PACKS
 
 NET = Path(__file__).with_name("separator")
 RATE, N, FFT, STEP, FRAMES, BINS = 44100, 352800, 2048, 441, 801, 1025
+HEARD = 200 * 1024 * 4  # bytes of what the encoder says, for each of its layers
 SMALL = {"drums": 0, "bass": 1, "voice": 3}  # where the small model's answer holds them
 ORDER = ("voice", "bass", "drums")  # the big one: each out of what the one before left, so that nothing is taken twice
 
@@ -226,16 +229,27 @@ class Net:
         for p in parts if self.big else ["voice"]:
             self.net("s", PACKS[p] if self.big else "small.bin")
 
-    def masks(self, x, parts):
+    def leave(self):
+        """Every network goes, and the memory it had."""
+        self.nets.clear()
+        gc.collect()
+        if self.way == "mlx":
+            import mlx.core as mx
+            mx.clear_cache()
+
+    def hear(self, x):
+        return self.net("e", "large-e.bin" if self.big else "small.bin")({"mel": mel(x)})
+
+    def masks(self, x, parts, heard=None):
         """The small model's answer for these parts: [parts, 2, FRAMES, BINS], and the spectrum it is for."""
         z = spectrum(x)
-        m = self.net("s", "small.bin")({"spectrum": given(z[None]), "heard": self.net("e", "small.bin")({"mel": mel(x)})})
+        m = self.net("s", "small.bin")({"spectrum": given(z[None]), "heard": self.hear(x) if heard is None else heard})
         m = m.reshape(2, 4, 2, FRAMES, BINS)[:, [SMALL[p] for p in parts]]
         return m[0] + 1j * m[1], z
 
-    def one(self, x, part):
+    def one(self, x, part, heard=None):
         """The big model's network for one part, out of x."""
-        net, heard = self.net("s", PACKS[part]), self.net("e", "large-e.bin")({"mel": mel(x)})
+        net, heard = self.net("s", PACKS[part]), self.hear(x) if heard is None else heard
         z = np.repeat(spectrum(x)[None] / 2, 2, 0)  # the part and the rest: at first each is half of the whole
         for k in range(self.turns):
             m = net({"spectrum": given(z), "turn": self.turn[part][k], "heard": heard}).reshape(2, 2, 2, 2, FRAMES, BINS)
@@ -255,3 +269,59 @@ class Net:
             out[p] = self.one(x, p)
             x = x - out[p]
         return np.stack([out[p] for p in parts])
+
+    def work(self, parts):
+        """What sing_all does for every piece: how often it listens and how often it looks for parts, and how much longer the second takes."""
+        return (len(parts), len(parts), 10 * self.turns) if self.big else (1, 1, 4)
+
+    def sing_all(self, shelf, n, parts, told):
+        """The same answers for many pieces, with one network in memory at a time: it goes over all of them before the next one comes.
+        shelf["x", i] holds the pieces, None a silent one; the parts are laid there as [part, i]. told(kind, seconds) after every step."""
+        todo = [i for i in range(n) if shelf["x", i] is not None]
+        for group in [[p] for p in sorted(parts, key=ORDER.index)] if self.big else [parts]:
+            self.leave()
+            for i in todo:
+                t = time.time()
+                shelf["heard", i] = self.hear(shelf["x", i])
+                told(0, time.time() - t)
+            self.leave()
+            for i in todo:
+                t = time.time()
+                x, heard = shelf["x", i], shelf.take("heard", i)
+                if self.big:
+                    y = self.one(x, group[0], heard)
+                    shelf["x", i], got = x - y, [y]
+                else:
+                    m, z = self.masks(x, parts, heard)
+                    got = sound(m * z)
+                for p, y in zip(group, got):
+                    shelf[p, i] = y
+                told(1, time.time() - t)
+
+
+class Shelf:
+    """Arrays on the drive instead of in memory, for the moment."""
+
+    def __init__(self, folder):
+        self.folder, self.has = Path(folder), {}
+        self.folder.mkdir(parents=True, exist_ok=True)
+
+    def _at(self, k):
+        return self.folder / f"{k[0]}-{k[1]}"
+
+    def __setitem__(self, k, a):
+        self.has[k] = None if a is None else (a.dtype, a.shape)
+        if a is not None:
+            np.ascontiguousarray(a).tofile(self._at(k))
+
+    def __getitem__(self, k):
+        return None if self.has[k] is None else np.fromfile(self._at(k), self.has[k][0]).reshape(self.has[k][1])
+
+    def take(self, *k):
+        a = self[k]
+        if self.has.pop(k) is not None:
+            self._at(k).unlink()
+        return a
+
+    def clear(self):
+        shutil.rmtree(self.folder, ignore_errors=True)

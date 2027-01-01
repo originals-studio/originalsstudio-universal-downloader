@@ -648,9 +648,67 @@ def test_another_way_takes_over(tmp_path, monkeypatch, best):
     monkeypatch.setattr(P, "singer", singer)
     monkeypatch.setattr(P, "fetch", lambda *a: "lib")
     monkeypatch.setattr(P, "measure", lambda *a: 0.5)
+    monkeypatch.setattr(P, "fitting", lambda todo, parts: (todo, 0))  # whatever this drive has left
     src = song(tmp_path, 44100, 45)
     r = P.separate(src, {"index": 0, "sample_rate": "44100"}, 45, ["voice"], tmp_path, lambda *a: None, lambda s: None, best=best, warn=warn)
     x, v = numbers(src), numbers(r["voice"])
     assert P.state() == {"polar/cpu": P.state()["polar/cpu"]}
     assert said == [("large", "card")] * best + [("small", "card"), ("polar", "card"), ("polar", "cpu")] and len(warn) == best
     assert x.shape == v.shape and np.abs(v - x / 4)[50:-50].max() < 0.004
+
+
+@pytest.mark.parametrize("net, rate", [("small", 44100), ("large", 48000)])
+def test_one_network_in_memory_at_a_time(tmp_path, monkeypatch, net, rate):
+    """Many pieces wait on the drive while one network after the other goes over them: the very same song, and nothing left behind."""
+    import numpy as np
+    from loader import fission as F
+    from loader import separate as P
+    here, most, opened = set(), [0], []
+
+    class Graph:  # answers by what it is given, as quickly as can be
+        def __init__(self, graph):
+            self.name = graph
+            here.add(graph)
+            opened.append(graph.split("-")[1][0])
+            most[0] = max(most[0], len(here))
+
+        def __call__(self, d):
+            if "mel" in d:
+                return np.full((3, 4), d["mel"].std(), np.float32)
+            share = np.float32(0.2 + 0.1 * np.tanh(d["heard"].mean()) + 0.01 * np.tanh(np.abs(d["spectrum"]).mean()))
+            shape = (2, 2, 2, 2, F.FRAMES, F.BINS) if net == "large" else (2, 4, 2, F.FRAMES, F.BINS)
+            m = np.zeros(shape, np.float32)
+            m[0] = share if net == "large" else share * np.arange(1, 5, dtype=np.float32)[:, None, None, None] / 4
+            return m.ravel()
+
+        def __del__(self):
+            here.discard(self.name)
+    monkeypatch.setattr(F, "_graph", lambda here, name, pack: f"{name}-{pack}" if net == "small" else name.replace("large", pack[6]))
+    monkeypatch.setattr(P, "STATE", tmp_path / "state.json")
+    src, parts, said = song(tmp_path, rate, 31), ["music", "voice", "bass"], []
+    x = numbers(src).copy()
+    x[rate * 9:rate * 20] = 0  # a piece with nothing in it
+    w = P.Wave(src, rate)
+    w.write(x.T)
+    w.close()
+
+    def run(k):
+        monkeypatch.setattr(P, "bundle", lambda *a: k)
+        to = tmp_path / f"{k}"
+        to.mkdir()
+        n = F.Net.__new__(F.Net)
+        n.big, n.turns, n.way, n.open, n.nets, n.here = net == "large", 2, "cpu", Graph, {}, None
+        n.turn = {p: np.zeros((2, 1, 1, 1), np.float32) for p in P.PACKS}
+        do = lambda x: n.sing(x, ["voice", "bass"])
+        do.net = n
+        said.clear(), opened.clear()
+        most[0] = 0
+        r = P._separate(do, net, "cpu", src, {"index": 0, "sample_rate": str(rate)}, 31, parts, to, lambda p, left: said.append((p, left)), None)
+        n.nets.clear()
+        assert sorted(x.name for x in to.iterdir()) == ["bass.wav", "music.wav", "voice.wav"]
+        assert said == sorted(said, key=lambda x: x[0]) and said[-1] == (99.5, 0)
+        return {k: Path(v).read_bytes() for k, v in r.items()}, most[0], "".join(opened)
+    was, all_at_once, _ = run(0)
+    for k, order in ((40, {"small": "es", "large": "eses"}), (2, {"small": "eseses", "large": "eses" * 3})):
+        now, held, came = run(k)
+        assert now == was and held == 1 < all_at_once and came == order[net]
