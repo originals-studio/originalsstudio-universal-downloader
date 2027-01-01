@@ -12,7 +12,7 @@ const ICON = {
   retry: '<path d="M19 12a7 7 0 1 1-2.200-5.100M19 3.500V8h-4.500"/>', next: '<path d="M9.500 6.500L15 12l-5.500 5.500"/>',
   song: '<path d="M4 10v4M8 6.500v11M12 4v16M16 7.500v9M20 10.500v3"/>', split: '<path d="M4.500 9v6" style="stroke:var(--c1)"/><path d="M9.500 5v14" style="stroke:var(--c2)"/><path d="M14.500 7.500v9" style="stroke:var(--c3)"/><path d="M19.500 4v16" style="stroke:var(--c4)"/>',
   music: '<path d="M9 17.500V6.500l10-2v11"/><circle cx="6.500" cy="17.500" r="2.500"/><circle cx="16.500" cy="15.500" r="2.500"/>', mic: '<rect x="9" y="3.500" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v2.500"/>',
-  bass: '<path d="M11.300 11.800a4.800 4.800 0 1 0 1.700 1.600L19 6.500"/><path d="M17 4.200l3 3"/><circle cx="8.700" cy="16" r="1"/>', drum: '<ellipse cx="12" cy="11" rx="8" ry="3.200"/><path d="M4 11v5.500c0 1.800 3.600 3.200 8 3.200s8-1.400 8-3.200V11M10 8L5 3.500M14 8l5-4.500"/>', warn: '<circle cx="12" cy="12" r="8.500"/><path d="M12 7.800v5M12 16v.1"/>',
+  bass: '<path d="M11.300 11.800a4.800 4.800 0 1 0 1.700 1.600L19 6.500"/><path d="M17 4.200l3 3"/><circle cx="8.700" cy="16" r="1"/>', drum: '<ellipse cx="12" cy="11" rx="8" ry="3.200"/><path d="M4 11v5.500c0 1.800 3.600 3.200 8 3.200s8-1.400 8-3.200V11M10 8L5 3.500M14 8l5-4.500"/>', keys: '<rect x="3.500" y="5" width="17" height="14" rx="2.500"/><path d="M9.200 13v6M14.800 13v6M9.200 5v8M14.800 5v8"/>', warn: '<circle cx="12" cy="12" r="8.500"/><path d="M12 7.800v5M12 16v.1"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.700 0l3-3A4 4 0 0 0 13 5.300l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3A4 4 0 0 0 11 18.700l1-1"/>',
   down: '<path d="M12 4v11M7.500 10.800L12 15.300l4.500-4.500M5 19.500h14"/>', done: '<circle cx="12" cy="12" r="8.500"/><path d="M8.300 12.200l2.600 2.600 4.900-5.300"/>', all: '<path d="M8.500 6.500H20M8.500 12H20M8.500 17.500H20M4.200 6.500h.1M4.200 12h.1M4.200 17.500h.1"/>',
   check: '<path d="M5.500 12.500l4.300 4.300 8.700-9.500" stroke-width="2.400"/>', dots: '<path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.600"/>', find: '<circle cx="11" cy="11" r="6"/><path d="M15.500 15.500L20 20"/>',
@@ -758,16 +758,17 @@ const NOTE_IN = (k, n) => (/♭/.test(keyText(k)) || ["F", "Dm", "Gm", "Cm", "Fm
 
 /** What will come out, worked out before anything is downloaded: its size, what is in it, and why. */
 /* ---- a song taken apart: any of its parts, each a file of its own */
-const STEMS = { music: "Instrumental", voice: "Vocals", bass: "Bass", drums: "Drums" }, PURE = ["wav", "aiff", "flac", "alac", "orig"];
+const STEMS = { music: "Instrumental", voice: "Vocals", bass: "Bass", drums: "Drums", other: "Other" }, PURE = ["wav", "aiff", "flac", "alac", "orig"];
 const stemsIn = (stem) => { const said = (stem || "").replace("both", "music+voice").split("+"); return Object.keys(STEMS).filter((k) => said.includes(k)); };
 const stemOf = (sp) => (kindOf(sp.format) === "audio" && !S.separator?.no && !(here === "conv" && joins()) ? stemsIn(sp.stem) : []);
-/** What this computer would do for these parts: the music is what the voice leaves. */
-const stemPlan = (sp) => { const k = stemsIn(sp.stem), need = ["voice", "bass", "drums"].filter((x) => k.includes(x) || (x === "voice" && k.includes("music"))); return S.separator?.plans?.[(sp.best && !S.separator.best ? "best:" : "") + need.join("+")] || {}; };
-const SOUND = { music: ["music", 1, "ดนตรีทั้งหมด ไม่มีเสียงร้อง"], voice: ["mic", 3, "เสียงร้องอย่างเดียว"], bass: ["bass", 2, "เบสอย่างเดียว"], drums: ["drum", 4, "กลองอย่างเดียว"] };
-let stemWas = "music+voice";  // what was chosen the last time the separator was on
+/** What this computer would do for these parts: the music is what the voice leaves, the other instruments what all three leave. */
+const stemPlan = (sp) => { const k = stemsIn(sp.stem), need = ["voice", "bass", "drums"].filter((x) => k.includes(x) || k.includes("other") || (x === "voice" && k.includes("music"))); return S.separator?.plans?.[(sp.best && !S.separator.best ? "best:" : "") + need.join("+")] || {}; };
+const SOUND = { music: ["music", 1, "ดนตรีทั้งหมดรวมเบสกับกลอง ไม่มีเสียงร้อง"], voice: ["mic", 3, "เสียงร้องอย่างเดียว"], bass: ["bass", 2, "เบสอย่างเดียว"], drums: ["drum", 4, "กลองอย่างเดียว"], other: ["keys", 5, "เครื่องดนตรีที่เหลือ เช่น คีย์บอร์ด กีตาร์ ซินธ์ ไม่มีร้อง เบส กลอง"] };
+const KIT = "voice+bass+drums+other";  // laid together they are the song again
+let stemWas = "music+voice", kitWas = stemWas;  // what was chosen the last time the separator was on
 /** The sound of each part as a line that runs on for ever: two equal halves, slid along by half. Strands of React Bits is the idea; drawn once here, so nothing is worked out while it moves. */
 const strand = (() => {
-  const wave = { bass: (u) => 0.85 * Math.sin(4 * Math.PI * u), music: (u) => 0.5 * Math.sin(6 * Math.PI * u + 1) + 0.32 * Math.sin(14 * Math.PI * u), voice: (u) => Math.sin(26 * Math.PI * u) * (0.12 + 0.78 * Math.sin(2 * Math.PI * u) ** 2), drums: (u) => { const t = (u * 6) % 1; return 1.15 * Math.exp(-5.5 * t) * Math.sin(9 * Math.PI * t) * (Math.floor(u * 6) % 2 ? 0.6 : 1); } }, made = {};
+  const wave = { bass: (u) => 0.85 * Math.sin(4 * Math.PI * u), music: (u) => 0.5 * Math.sin(6 * Math.PI * u + 1) + 0.32 * Math.sin(14 * Math.PI * u), voice: (u) => Math.sin(26 * Math.PI * u) * (0.12 + 0.78 * Math.sin(2 * Math.PI * u) ** 2), drums: (u) => { const t = (u * 6) % 1; return 1.15 * Math.exp(-5.5 * t) * Math.sin(9 * Math.PI * t) * (Math.floor(u * 6) % 2 ? 0.6 : 1); }, other: (u) => 0.46 * Math.sin(10 * Math.PI * u + 2) + 0.36 * Math.sin(22 * Math.PI * u) * Math.cos(2 * Math.PI * u) }, made = {};
   return (k) => { if (!made[k]) { let d = ""; for (let i = 0; i <= 480; i++) d += (i ? "L" : "M") + (i * 1.25).toFixed(1) + " " + (24 - 19 * wave[k]((i % 240) / 240)).toFixed(1); made[k] = `<svg viewBox="0 0 600 48" preserveAspectRatio="none" fill="none" stroke="currentColor" stroke-linejoin="round"><path d="${d}" stroke-width="7" opacity=".16"/><path d="${d}" stroke-width="1.800"/></svg>`; } const i = document.createElement("i"); i.dataset.k = k; i.innerHTML = made[k]; return i; };
 })();
 const strands = (shown, all) => h("div.strands", { "aria-hidden": "true" }, Object.keys(STEMS).filter((k) => all || shown.includes(k)).map((k) => { const s = strand(k); s.className = shown.includes(k) ? "s on" : "s"; s.style.setProperty("--c", `var(--c${SOUND[k][1]})`); return s; }));
@@ -779,8 +780,9 @@ const apart = (set) => {
   const way = (split, n, name, more) => h("button", { "data-k": split ? "split" : "whole", "aria-pressed": String(split === open), "aria-expanded": split && String(open), onclick: () => { if (split === open) return; if (open) stemWas = spec.stem; set({ stem: split ? stemWas : undefined }); } }, icon(n), h("b", {}, name), h("span", {}, more));
   return h("div.apart" + (open ? ".on" : ""), { "data-k": "stem" }, h("div.ways", { role: "group", "aria-label": "โหลดทั้งเพลงหรือแยกเสียง" }, way(false, "song", verb, "ครบทั้งเพลง"), way(true, "split", "แยกเสียง", "เลือกเฉพาะเสียง")),
     h("div.fold", {}, h("div.in", {}, h("div.split", {}, h("div.halo"), strands(shown, true),
-      h("div.parts", { id: "stem", role: "group", "aria-label": "เสียงที่ต้องการ เลือกได้หลายอย่าง" }, Object.entries(STEMS).map(([k, name]) => h("button", { "data-k": "s-" + k, "aria-pressed": String(shown.includes(k)), title: SOUND[k][2], style: colour(k), onclick: () => flip(k) }, icon(SOUND[k][0]), name))),
-      seg("best", [["", "คุณภาพปกติ"], ["1", "คุณภาพสูงสุด"]], spec.best && !why ? "1" : "", (v) => v && why ? toast(`คุณภาพสูงสุด${why}`) : set({ best: v ? true : undefined }), "คุณภาพการแยก"), why && h("p.dim.why", {}, `คุณภาพสูงสุด${why}`)))));
+      h("div.parts", { id: "stem", role: "group", "aria-label": "เสียงที่ต้องการ เลือกได้หลายอย่าง" }, Object.entries(STEMS).map(([k, name]) => h("button", { "data-k": "s-" + k, "aria-pressed": String(shown.includes(k)), title: SOUND[k][2], style: colour(k), onclick: () => flip(k) }, icon(SOUND[k][0]), name)),
+        h("button.kit", { "data-k": "kit", "aria-pressed": String(shown.join("+") === KIT), title: "Vocals, Bass, Drums, Other ไฟล์ละชิ้น วางซ้อนกันแล้วได้เพลงเดิม", onclick: () => { const full = on.join("+") === KIT; if (!full) kitWas = spec.stem; set({ stem: full ? kitWas : KIT }); } }, icon("split"), h("b", {}, "Stem ครบทุกชิ้น"), h("span", {}, "4 ไฟล์"))),
+      seg("best", [["", "คุณภาพปกติ"], ["1", "คุณภาพสูงสุด"]], spec.best && !why ? "1" : "", (v) => v && why ? toast(`คุณภาพสูงสุด${why}`) : set({ best: v ? true : undefined }), "คุณภาพการแยก"), (why || (!spec.best && shown.some((k) => k !== "music" && k !== "voice"))) && h("p.dim.why", {}, `คุณภาพสูงสุด${why || "แยกเบสกับกลองได้คมกว่า"}`)))));
 };
 /** Border Glow of React Bits: the edge of the card lights up where the pointer is near it. */
 let glowing = null;

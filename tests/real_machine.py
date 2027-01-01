@@ -154,19 +154,6 @@ check("its own window", s["native"])
 if WIN:
     check("the page draws the top of the window", s["frame"] is not None)
 shot("1-open")
-if WIN:  # down in the taskbar the page gives its memory back, and is whole again when it comes up
-    def weighs(show):
-        ask = ("$t='[DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr h,int c);'; $u=Add-Type -MemberDefinition $t -Name U -PassThru; "
-               f"$p=Get-Process 'Universal Downloader' | ? MainWindowHandle -ne 0 | select -First 1; if($p){{[void]$u::ShowWindow($p.MainWindowHandle,{show})}}; sleep 12; "
-               "((Get-Process msedgewebview2,'Universal Downloader' -EA 0 | measure PrivateMemorySize64,WorkingSet64 -Sum).Sum -join ' ')")
-        r = subprocess.run(["powershell", "-NoProfile", "-Command", ask], capture_output=True, encoding="utf-8", errors="replace")
-        print(r.stderr[-400:], end="")
-        return [round(int(x) / 1e6) for x in r.stdout.split()]
-    up, down, again = weighs(5), weighs(6), weighs(9)
-    print("the window's memory in MB (its own, in use): open", up, "down", down, "up again", again)
-    check("the page rests in the taskbar", down[1] < up[1] * 0.8, f"{up} {down}")
-    shot("1-up-again")
-    check("and works again", api("ping")["pages"])
 
 v = api("probe", {"url": CLIP})
 check("reads a link", not v.get("error"), v.get("error") or v.get("title"))

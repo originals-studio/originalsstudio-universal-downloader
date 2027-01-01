@@ -63,14 +63,15 @@ if not bad:
 
 # several parts: first one network goes over all the pieces, then the other, so that they never lie in memory together
 t = time.time()
-req = {**req, "spec": {"format": "wav", "stem": "bass+drums", "depth": 32}, "folder": str(HOME / "parts")}
+req = {**req, "spec": {"format": "wav", "stem": "voice+bass+drums+other", "depth": 32}, "folder": str(HOME / "parts")}
 p = subprocess.run([sys.executable, "-m", "loader.engine", "--light"], input=json.dumps(req) + "\n", capture_output=True, encoding="utf-8", errors="replace", timeout=1500)
 said = [json.loads(x) for x in p.stdout.splitlines()]
 print(p.stderr[-1500:], f"{time.time() - t:.0f} s")
-check("bass and drums", bool(said) and said[-1]["ev"] == "result", "" if said and said[-1]["ev"] == "result" else said[-1:])
+check("the four parts", bool(said) and said[-1]["ev"] == "result", "" if said and said[-1]["ev"] == "result" else said[-1:])
 if said and said[-1]["ev"] == "result":
     got = [read(f["path"]) for f in said[-1]["value"]["files"]]
-    check("both heard, as long as the song", all(g.shape == x.shape and np.abs(g).max() > 0.01 for g in got), [(g.shape, float(np.abs(g).max())) for g in got])
+    check("all heard, as long as the song", len(got) == 4 and all(g.shape == x.shape and np.abs(g).max() > 0.01 for g in got), [(g.shape, float(np.abs(g).max())) for g in got])
+    check("together the song again", np.abs(sum(got) - read(song)).max() < 1e-4)
     check("one network after the other", " pieces at a time" in p.stderr and "no pieces at a time" not in p.stderr.split("small on")[-1])
 
 

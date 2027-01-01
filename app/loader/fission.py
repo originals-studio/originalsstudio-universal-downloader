@@ -13,6 +13,7 @@ import shutil
 import struct
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
@@ -24,7 +25,8 @@ NET = Path(__file__).with_name("separator")
 RATE, N, FFT, STEP, FRAMES, BINS = 44100, 352800, 2048, 441, 801, 1025
 HEARD = 200 * 1024 * 4  # bytes of what the encoder says, for each of its layers
 SMALL = {"drums": 0, "bass": 1, "voice": 3}  # where the small model's answer holds them
-ORDER = ("voice", "bass", "drums")  # the big one: each out of what the one before left, so that nothing is taken twice
+ORDER = ("voice", "bass", "drums")
+QUIET = 10 ** (-60 / 20)  # so far under the song nobody hears it, and looking again does not bring it back
 
 
 @lru_cache
@@ -207,7 +209,7 @@ class Net:
 
     def __init__(self, here, big, way, open_, turns=1):
         self.big, self.turns, self.way, self.open = big, turns, way, open_
-        self.here, self.nets, self.turn = here, {}, None
+        self.here, self.nets, self.turn, self.looked = here, {}, None, 1
         self.s = told()["shapes"]["large" if big else "small"]
         if big:
             at, size = told()["files"]["large-v.bin"]["s.pass_embedding"]
@@ -249,54 +251,70 @@ class Net:
 
     def one(self, x, part, heard=None):
         """The big model's network for one part, out of x."""
-        net, heard = self.net("s", PACKS[part]), self.hear(x) if heard is None else heard
+        heard = self.hear(x) if heard is None else heard
+        net = self.net("s", PACKS[part])
         z = np.repeat(spectrum(x)[None] / 2, 2, 0)  # the part and the rest: at first each is half of the whole
         for k in range(self.turns):
+            self.looked = k + 1
             m = net({"spectrum": given(z), "turn": self.turn[part][k], "heard": heard}).reshape(2, 2, 2, 2, FRAMES, BINS)
             y = sound(((m[0] + 1j * m[1]) * z[None]).sum(1))
             y += (x - y.sum(0)) / 2
-            if k < self.turns - 1:
-                z = spectrum(y)
-        return y[0]
+            if k == self.turns - 1 or np.sqrt((y[0] ** 2).mean()) < QUIET * np.sqrt((x ** 2).mean()):
+                return y[0]
+            z = spectrum(y)
 
     def sing(self, x, parts):
         """x [2, N] -> [parts, 2, N]"""
         if not self.big:
             m, z = self.masks(x, parts)
             return sound(m * z)
-        out = {}
-        for p in sorted(parts, key=ORDER.index):
-            out[p] = self.one(x, p)
-            x = x - out[p]
-        return np.stack([out[p] for p in parts])
+        heard = self.hear(x)
+        return np.stack([self.one(x, p, heard) for p in parts])
 
     def work(self, parts):
         """What sing_all does for every piece: how often it listens and how often it looks for parts, and how much longer the second takes."""
-        return (len(parts), len(parts), 10 * self.turns) if self.big else (1, 1, 4)
+        return (1, len(parts), 10 * self.turns) if self.big else (1, 1, 4)
 
     def sing_all(self, shelf, n, parts, told):
         """The same answers for many pieces, with one network in memory at a time: it goes over all of them before the next one comes.
         shelf["x", i] holds the pieces, None a silent one; the parts are laid there as [part, i]. told(kind, seconds) after every step."""
         todo = [i for i in range(n) if shelf["x", i] is not None]
-        for group in [[p] for p in sorted(parts, key=ORDER.index)] if self.big else [parts]:
+
+        def over(kind, before, ask, after):
+            """The processor readies the next piece and puts the last one away while the card is at work on this one."""
+            with ThreadPoolExecutor(1) as front, ThreadPoolExecutor(1) as back:
+                coming, going, t = front.submit(before, todo[0]) if todo else None, None, time.time()
+                for k, i in enumerate(todo):
+                    ready, coming = coming.result(), front.submit(before, todo[k + 1]) if k + 1 < len(todo) else None
+                    y = ask(ready)
+                    if going:
+                        going.result()
+                    going = back.submit(after, i, ready, y)
+                    told(kind, (time.time() - t) * (self.turns / self.looked if kind else 1))  # as long as all its looks would take
+                    t = time.time()
+                if going:
+                    going.result()
+        self.leave()
+        over(0, lambda i: {"mel": mel(shelf["x", i])}, self.net("e", "large-e.bin" if self.big else "small.bin"), lambda i, _, y: shelf.__setitem__(("heard", i), y))
+        for group in [[p] for p in parts] if self.big else [parts]:
             self.leave()
-            for i in todo:
-                t = time.time()
-                shelf["heard", i] = self.hear(shelf["x", i])
-                told(0, time.time() - t)
-            self.leave()
-            for i in todo:
-                t = time.time()
-                x, heard = shelf["x", i], shelf.take("heard", i)
-                if self.big:
-                    y = self.one(x, group[0], heard)
-                    shelf["x", i], got = x - y, [y]
-                else:
-                    m, z = self.masks(x, parts, heard)
-                    got = sound(m * z)
-                for p, y in zip(group, got):
+            if self.big:
+                def put(i, _, y):
+                    shelf[group[0], i] = y
+                over(1, lambda i: (shelf["x", i], group[0], shelf["heard", i]), lambda d: self.one(*d), put)
+                continue
+
+            def before(i):
+                z = spectrum(shelf["x", i])
+                return {"spectrum": given(z[None]), "heard": shelf["heard", i]}, z
+
+            def after(i, ready, m):
+                m = m.reshape(2, 4, 2, FRAMES, BINS)[:, [SMALL[p] for p in parts]]
+                for p, y in zip(parts, sound((m[0] + 1j * m[1]) * ready[1])):
                     shelf[p, i] = y
-                told(1, time.time() - t)
+            over(1, before, lambda ready: self.net("s", "small.bin")(ready[0]), after)
+        for i in todo:
+            shelf.take("heard", i)
 
 
 class Shelf:

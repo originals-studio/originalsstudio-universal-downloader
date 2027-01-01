@@ -523,15 +523,15 @@ def test_stem_for_every_sound_format(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("best", [False, True])
 def test_every_part_of_a_song(tmp_path, monkeypatch, best):
-    """Four files, each in its place, in the pieces Meta's networks want."""
+    """Five files, each in its place, in the pieces Meta's networks want; voice, bass, drums and the others are the song again."""
     import numpy as np
-    monkeypatch.setenv("OL_NET", "0.25")
+    monkeypatch.setenv("OL_NET", "0.2")
     src = song(tmp_path, 48000, 31)
-    make(tmp_path, src, {"format": "wav", "stem": "drums+music+bass+voice", "depth": 32, "best": best})
+    make(tmp_path, src, {"format": "wav", "stem": "drums+music+other+bass+voice", "depth": 32, "best": best})
     files = sorted((tmp_path / "out").iterdir())
-    assert [f.name for f in files] == [f"song48000 ({n}).wav" for n in ("Bass", "Drums", "Instrumental", "Vocals")]
+    assert [f.name for f in files] == [f"song48000 ({n}).wav" for n in ("Bass", "Drums", "Instrumental", "Other", "Vocals")]
     x = numbers(src)
-    for f, part in zip(files, (0.25, 0.25, 0.75, 0.25)):
+    for f, part in zip(files, (0.2, 0.2, 0.8, 0.4, 0.2)):
         y = numbers(f)
         assert y.shape == x.shape and np.abs(y - x * part)[50:-50].max() < 0.004
 
@@ -697,18 +697,18 @@ def test_one_network_in_memory_at_a_time(tmp_path, monkeypatch, net, rate):
         to = tmp_path / f"{k}"
         to.mkdir()
         n = F.Net.__new__(F.Net)
-        n.big, n.turns, n.way, n.open, n.nets, n.here = net == "large", 2, "cpu", Graph, {}, None
+        n.big, n.turns, n.looked, n.way, n.open, n.nets, n.here = net == "large", 2 if net == "large" else 1, 1, "cpu", Graph, {}, None
         n.turn = {p: np.zeros((2, 1, 1, 1), np.float32) for p in P.PACKS}
         do = lambda x: n.sing(x, ["voice", "bass"])
         do.net = n
         said.clear(), opened.clear()
         most[0] = 0
-        r = P._separate(do, net, "cpu", src, {"index": 0, "sample_rate": str(rate)}, 31, parts, to, lambda p, left: said.append((p, left)), None)
+        r = P._separate(do, net, {"small": "card", "large": "cpu"}[net], src, {"index": 0, "sample_rate": str(rate)}, 31, parts, to, lambda p, left: said.append((p, left)), None)
         n.nets.clear()
         assert sorted(x.name for x in to.iterdir()) == ["bass.wav", "music.wav", "voice.wav"]
         assert said == sorted(said, key=lambda x: x[0]) and said[-1] == (99.5, 0)
         return {k: Path(v).read_bytes() for k, v in r.items()}, most[0], "".join(opened)
     was, all_at_once, _ = run(0)
-    for k, order in ((40, {"small": "es", "large": "eses"}), (2, {"small": "eseses", "large": "eses" * 3})):
+    for k, order in ((40, {"small": "es", "large": "ess"}), (2, {"small": "es" * 4, "large": "ess" * 3})):
         now, held, came = run(k)
         assert now == was and held == 1 < all_at_once and came == order[net]

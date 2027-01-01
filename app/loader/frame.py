@@ -117,26 +117,9 @@ def take_over(window, chrome):
                 sender.CoreWebView2.Settings.IsNonClientRegionSupportEnabled = True
         except Exception as e:
             print(f"the page moves the window: {e!r}")
-        window.core = getattr(sender, "CoreWebView2", None)
         ready(self, sender, args)
 
     chrome.__init__, chrome.on_webview_ready = __init__, on_webview_ready
-
-
-def rest(window, yes):
-    """Windows: while the window is down in the taskbar the page gives its memory back. It goes on working, and is whole again when it comes up."""
-    core = getattr(window, "core", None)
-    if core is None:
-        return
-    from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel as Level
-    from System import Action
-
-    def do():
-        try:
-            core.MemoryUsageTargetLevel = Level.Low if yes else Level.Normal
-        except Exception as e:  # an older WebView2
-            print(f"the page keeps its memory: {e!r}")
-    window.native.BeginInvoke(Action(do))
 
 
 def state(window):

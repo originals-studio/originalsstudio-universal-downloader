@@ -1,9 +1,10 @@
-"""Takes a song apart: the music without the voice, the voice, the bass, the drums.
+"""Takes a song apart: the music without the voice, the voice, the bass, the drums, and the other instruments.
 
 Two kinds of networks, all at 44.1 kHz, all under the MIT licence:
   small, large  Stem Fission by Meta (fission.py), for graphics cards and Apple's chips: the best there is
   polar         BS PolarFormer by Roman Solovyev (ZFTurbo), for computers without them; it knows the voice only
 The music is the original minus the voice, at the original's own rate, so wherever nobody sings it is the original untouched.
+The other instruments are what all three leave, so voice, bass, drums and others laid together are the song again.
 What a computer needs is fetched the first time and kept. Each way is tried against a known answer before it gets a song.
 """
 import ctypes
@@ -88,10 +89,11 @@ LIBS = {
 RATE, N, FFT, STEP, FRAMES = 44100, 588800, 2048, 512, 1151  # what the network was taught on: 13.35 seconds at a time
 # seconds: one piece, the way to the next, silence before the first, one piece turning into the next
 PIECES = {"polar": (13.6, 12.0, 0.3, 1.0), "small": (8.0, 6.75, 0.25, 0.75), "large": (8.0, 6.75, 0.25, 0.75)}
+CLOSE = (8.0, 4.0, 0.25, 3.5)  # two pieces answer for every moment: bass, drums and the rest come out some 0.2 dB cleaner
 BLOCK, HOP = PIECES["polar"][:2]
 BANDS = [2] * 24 + [4] * 12 + [12] * 8 + [24] * 8 + [48] * 8 + [128, 129]
 HOURS = 3
-NAMES = {"music": "Instrumental", "voice": "Vocals", "bass": "Bass", "drums": "Drums"}
+NAMES = {"music": "Instrumental", "voice": "Vocals", "bass": "Bass", "drums": "Drums", "other": "Other"}
 PACKS = {"voice": "large-v.bin", "bass": "large-b.bin", "drums": "large-d.bin"}  # the big model has a network for each
 GB = 1024 ** 3
 
@@ -120,8 +122,8 @@ def wanted(spec):
 
 
 def heard(parts):
-    """What the networks have to find for these: the music is what the voice leaves."""
-    return [k for k in ("voice", "bass", "drums") if k in parts or (k == "voice" and "music" in parts)]
+    """What the networks have to find for these: the music is what the voice leaves, the other instruments what all leave."""
+    return [k for k in ("voice", "bass", "drums") if k in parts or "other" in parts or (k == "voice" and "music" in parts)]
 
 
 @lru_cache
@@ -210,6 +212,11 @@ def keep(**kw):
     t = STATE.with_suffix(".new")
     t.write_text(json.dumps({k: v for k, v in {**state(), **kw}.items() if v is not None}), "utf-8")
     os.replace(t, STATE)
+
+
+def laid(net, way, parts):
+    """How the pieces lie over the song. Where the small network has a card to run on, more than the voice gets them closer together."""
+    return CLOSE if net == "small" and way != "cpu" and heard(parts) != ["voice"] else PIECES[net]
 
 
 def files(net, parts):
@@ -346,6 +353,7 @@ def about():
                 pace = s.get(f"{net}/{way}", 0)
             if net == "large":
                 pace *= turns(pace) * len(parts)
+            pace *= PIECES[net][1] / laid(net, way, parts)[1]
             size = rest(net, lib, parts)
             out["plans"][("best:" if best else "") + "+".join(parts)] = {"size": size, "ready": not size and pace > 0, "pace": pace, "net": net, "way": way, "less": less, "need": 0 if fit else need}
     return out
@@ -805,7 +813,7 @@ class Clock:
 
 
 def _separate(do, net, way, src, stream, seconds, parts, tmp, on, section):
-    block, step, lead, fade = PIECES[net]
+    block, step, lead, fade = laid(net, way, parts)
     rate = int(stream.get("sample_rate") or RATE)
     if rate % 5 or rate > 192000 or rate < 8000:
         rate = RATE
@@ -873,7 +881,7 @@ def _separate(do, net, way, src, stream, seconds, parts, tmp, on, section):
         nonlocal pieces, shelf
         from .fission import Shelf
         *each, ratio = nets.work(need)
-        clock, seen, all_, ended = Clock(each, ratio, state().get(f"{net}/{way}", 0) * step * of_part, on), 0, windows(), False
+        clock, seen, all_, ended = Clock(each, ratio, state().get(f"{net}/{way}", 0) * PIECES[net][1] * of_part, on), 0, windows(), False
         while not ended:
             shelf, ends = Shelf(tmp / "pieces"), []
             for x, end in all_:
@@ -902,7 +910,7 @@ def _separate(do, net, way, src, stream, seconds, parts, tmp, on, section):
             stop = lead + hop if end is None else end
             before = v[..., lead + hop:lead + hop + fade].copy()
             for name, w in out.items():
-                w.write(x[:, lead:stop] - v[0][:, lead:stop] if name == "music" else v[need.index(name)][:, lead:stop])
+                w.write((x - v[0] if name == "music" else x - v.sum(0) if name == "other" else v[need.index(name)])[:, lead:stop])
     finally:
         p.stdout.close()
         if p.poll() is None:
@@ -913,7 +921,7 @@ def _separate(do, net, way, src, stream, seconds, parts, tmp, on, section):
             shelf.clear()
     sys.stderr.write(f"separator: {net} on {way}, {many or 'no'} pieces at a time, memory {weighs()}\n")
     if len(took) > 1 and way != "test":
-        keep(**{f"{net}/{way}": float(np.median(took)) / step / of_part})
+        keep(**{f"{net}/{way}": float(np.median(took)) / PIECES[net][1] / of_part})
     peak = max(w.peak for w in out.values())
     if peak > 1:  # all by the same, so that together they are still the song
         for w in out.values():
