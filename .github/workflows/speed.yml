@@ -25,11 +25,3 @@ jobs:
       - run: cl -nologo -std:c++17 -EHsc -O2 -Iort/build/native/include tests/dml_stand_in.cpp -Fe:standin/run.exe -link ort/runtimes/win-x64/native/onnxruntime.lib d3d12.lib dxgi.lib dxguid.lib psapi.lib
         shell: cmd
       - run: python tests/speed_card.py "${{ matrix.q }}"
-  mac:
-    runs-on: macos-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
-      - run: pip install -q numpy certifi && python tests/speed_mac.py

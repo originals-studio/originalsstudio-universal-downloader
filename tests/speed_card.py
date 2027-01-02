@@ -1,5 +1,6 @@
 """Which way of writing the networks' steps DirectML runs right, and how fast: on Windows' software card, against the processor's answer."""
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -16,7 +17,7 @@ for f in lib.rglob("DirectML.dll"):
     (D / "DirectML.dll").write_bytes(f.read_bytes())
 packs = D / "packs"
 packs.mkdir(exist_ok=True)
-os.replace(P.HERE / "small.bin", packs / "small.bin")
+shutil.move(P.HERE / "small.bin", packs / "small.bin")
 (packs / "fission.json").write_bytes((P.NET / "fission.json").read_bytes())
 sys.path.insert(0, str(lib))
 import onnxruntime as ort  # noqa: E402
