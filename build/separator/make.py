@@ -26,7 +26,7 @@ from onnx import helper as H
 BANDS = [2] * 24 + [4] * 12 + [12] * 8 + [24] * 8 + [48] * 8 + [128, 129]
 T, D, HEADS, HD, DEPTH = 1151, 256, 8, 64, 12
 SPLIT = 8                                   # the attention over time runs in parts, or it wants gigabytes
-AT_ONCE = {62: 1, 1151: 24}                 # a processor takes each block a few rows at a time, over time and over the bands: what it works on then stays close at hand
+AT_ONCE = 1, 24                             # a processor takes each block a few rows at a time, over time and over the bands: what it works on then stays close at hand
 
 
 class Names(dict):
@@ -182,7 +182,7 @@ class Graph:
     def block(self, x, p, batch, n, parts=1):
         if self.half:
             return self.whole(x, p, batch, n, parts)
-        few = AT_ONCE[batch]
+        few = AT_ONCE[batch != len(BANDS)]
         more = -batch % few  # rows of nothing, to make it come out even
         if more:
             x = self.op("Concat", x, self.const(np.zeros((more, n, D), np.float32)), axis=0)

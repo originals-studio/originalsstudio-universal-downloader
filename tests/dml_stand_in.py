@@ -1,4 +1,4 @@
-"""Compares the graph for graphics cards, run by DirectML on Windows' software card, with the processor's answer.  python tests/dml_stand_in.py make | probe NODES | steps | compare | fission small|large [PART]"""
+"""Compares the graph for graphics cards, run by DirectML on Windows' software card, with the processor's answer.  python tests/dml_stand_in.py make | probe NODES | steps | compare | fission small|large [PART] | fission small few"""
 import subprocess
 import sys
 import urllib.request
@@ -24,7 +24,8 @@ elif sys.argv[1] == "fission":  # Meta's networks, whole: the program's own step
     import json
     import time
     from loader import fission as F
-    net, parts = sys.argv[2], sys.argv[3:] or (["voice"] if sys.argv[2] == "large" else list(P.PACKS))
+    fewer = sys.argv[3:] == ["few"]
+    net, parts = sys.argv[2], sys.argv[3 + fewer:] or (["voice"] if sys.argv[2] == "large" else list(P.PACKS))
     for f in ["large-e.bin"] if parts == ["heard"] else P.files(net, parts):
         P.fetch(f, lambda p: None)
     lib = P.fetch("win", lambda p: None)
@@ -65,6 +66,9 @@ elif sys.argv[1] == "fission":  # Meta's networks, whole: the program's own step
         F.Net(P.HERE, True, "card", on_cpu).net("e", "large-e.bin")({"mel": F.mel(x)})
         sys.exit(side_by_side())
     y = F.Net(P.HERE, net == "large", "card", on_card).sing(x, parts)
+    if fewer:  # the graphs of fewer steps, held against the plain ones as each computer does it once
+        plain, y = y, F.Net(P.HERE, net == "large", "card", on_card, few=True).sing(x, parts)
+        print("fewer steps, dB above the difference:", db(plain, y), "asked for:", P.SAME, flush=True)
     all_ = json.loads((P.NET / "trial-fission.json").read_text())[net]
     got, known = np.concatenate([P.loud(a) for a in y]), np.array(sum((all_[p] for p in parts), []))
     like, off = np.corrcoef(got, known)[0, 1], np.abs(got - known).max() / known.max()

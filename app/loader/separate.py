@@ -625,7 +625,7 @@ def measure(net, way, lib, part, *fewer):
     """Tried in a process of its own, for a bad driver takes everything down with it."""
     try:
         r = subprocess.run([python(), "-m", "loader.separate", "check", net, way, str(lib), part, *fewer], cwd=APP_DIR, capture_output=True, stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
-                           env={**os.environ, "PYTHONPATH": str(APP_DIR), "PYTHONUTF8": "1"}, timeout=900, **NO_WINDOW)
+                           env={**os.environ, "PYTHONPATH": str(APP_DIR), "PYTHONUTF8": "1"}, timeout=240 if fewer else 900, **NO_WINDOW)
         pace, why = next((float(x[5:]) for x in r.stdout.splitlines() if x.startswith("took ")), None), f"({r.returncode}) {r.stderr[-1500:]}"
     except subprocess.TimeoutExpired:
         pace, why = None, "(no answer)"
