@@ -28,7 +28,7 @@ from .tint import tint
 from .updater import Updater
 
 mimetypes.add_type("text/javascript", ".js")
-mimetypes.add_type("font/woff2", ".woff2")
+mimetypes.add_type("font/woff2", ".woff2"); mimetypes.add_type("image/webp", ".webp")
 
 
 # The page runs only its own code and talks only to this server; pictures may come from the sites themselves.

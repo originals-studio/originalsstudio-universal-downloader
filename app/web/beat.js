@@ -75,7 +75,7 @@ function laneShow(t) {
   run.querySelectorAll(".on").forEach((e) => e.classList.remove("on")); const cell = run.children[i], c = b.chords[j]; cell?.classList.add("on"); cell?.querySelectorAll("b")[j]?.classList.add("on");
   const k = keyNow(d), s = canChange() ? song.shift || 0 : 0, name = c && c[1] >= 0 ? noteOf(k, c[1] + s) + c[2] : "", reel = $("reel"); reel.setAttribute("aria-valuenow", String(b.n)); reel.setAttribute("aria-valuetext", `ห้อง ${b.n} ${name ? "คอร์ด " + name : "ไม่มีคอร์ด"}`);
   $("chordNow").replaceChildren(h("b", {}, name ? [noteOf(k, c[1] + s), c[2] && h("small", {}, c[2])] : "–"), h("span", {}, b.n ? `ห้อง ${b.n}` : "ก่อนห้อง 1"));
-  const on = c && c[1] >= 0 ? CHORD[c[2]].map((n) => mod12(c[1] + s + n)) : []; document.querySelectorAll(".piano button").forEach((e) => e.classList.toggle("now", on.includes(Number(e.dataset.k.slice(1)) % 12)));
+  const on = c && c[1] >= 0 ? CHORD[c[2]].map((n) => mod12(c[1] + s + n)) : []; document.querySelectorAll(".piano button").forEach((e) => e.classList.toggle("now", on.includes(mod12(Number(e.dataset.k.slice(1))))));
 }
 const laneRest = (t) => { shownAt = t; laneNow = ""; laneShow(t); };
 function drawLane() {

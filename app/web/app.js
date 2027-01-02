@@ -183,13 +183,25 @@ function tone([h, s], y) {
   const lum = (c) => c.reduce((t, v, i) => t + (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i], 0);
   let a = 0, b = 1; for (let i = 0; i < 18; i++) { const m = (a + b) / 2; lum(rgb(m)) < y ? (a = m) : (b = m); } return rgb(a);
 }
+/* The colour of the controls. A formula gives every hue the same light, which turns red to salmon and yellow to mustard; so each hue has a colour picked by eye, for dark and for light, and the ones between are mixed as the eye sees them (OKLab). */
+const PAINT = { dark: ["#ff5c52", "#ff8340", "#ffae33", "#f7cf4a", "#b9dc58", "#4fd58b", "#35d3bd", "#4cc7ef", "#5ea4ff", "#8a90ff", "#ab8cff", "#e07fe8", "#ff6f9f"], light: ["#d22f27", "#c2490c", "#a65800", "#946000", "#4f7a12", "#0f7a4c", "#0b7772", "#0b7296", "#1c60dc", "#4b4ae0", "#6b41dc", "#a12bb4", "#c8235f"] };
+const labOf = (c) => { const [r, g, b] = c.map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4), q = [[0.4122214708, 0.5363325363, 0.0514459929], [0.2119034982, 0.6806995451, 0.1073969566], [0.0883024619, 0.2817188376, 0.6299787005]].map((m) => Math.cbrt(m[0] * r + m[1] * g + m[2] * b)); return [[0.2104542553, 0.793617785, -0.0040720468], [1.9779984951, -2.428592205, 0.4505937099], [0.0259040371, 0.7827717662, -0.808675766]].map((m) => m[0] * q[0] + m[1] * q[1] + m[2] * q[2]); };
+const rgbOf = ([L, a, b]) => { const q = [L + 0.3963377774 * a + 0.2158037573 * b, L - 0.1055613458 * a - 0.0638541728 * b, L - 0.0894841775 * a - 1.291485548 * b].map((v) => v ** 3); return [[4.0767416621, -3.3077115913, 0.2309699292], [-1.2684380046, 2.6097574011, -0.3413193965], [-0.0041960863, -0.7034186147, 1.707614701]].map((m) => m[0] * q[0] + m[1] * q[1] + m[2] * q[2]).map((v) => Math.min(1, Math.max(0, v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055))); };
+const hex = (t) => [1, 3, 5].map((i) => parseInt(t.slice(i, i + 2), 16) / 255), angle = ([, a, b]) => (Math.atan2(b, a) * 180 / Math.PI + 360) % 360, blend = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+/** The control colour that belongs to a cover of this hue: softer when the cover itself is pale. */
+function paint([h, s], mode) {
+  const row = PAINT[mode].map((c) => labOf(hex(c))), at = PAINT.dark.map((c) => angle(labOf(hex(c)))), want = angle(labOf(tone([h, 1], 0.3))), from = (x, y) => (y - x + 360) % 360;
+  let i = 0; at.forEach((x, n) => { if (from(x, want) < from(at[i], want)) i = n; }); const j = (i + 1) % at.length, c = blend(row[i], row[j], from(at[i], want) / from(at[i], at[j]));
+  const k = Math.min(1, 0.62 + s * 0.6); return rgbOf([c[0], c[1] * k, c[2] * k]);
+}
 function shine() {
   const dark = document.documentElement.dataset.theme !== "light", main = beam[0], turn = (h) => ((h - main[0] + 540) % 360) - 180, near = (h) => main[0] + Math.max(-16, Math.min(16, turn(h))),
     base = main ? [main[0], near(beam[1]?.[0] ?? main[0] + 14), near(beam[2]?.[0] ?? main[0] - 14)].map((h) => [(h + 360) % 360, Math.min(0.8, Math.max(0.4, main[1]))]) : [[230, 0.025]], at = (i) => base[i % base.length],  // one family of colour, never a rainbow
     css = (c) => `rgb(${c.map((v) => Math.round(v * 255)).join()})`;
   silk.colours(dark ? [tone(at(0), 0.008), tone(at(0), 0.045), tone(at(1), beam.length ? 0.1 : 0.12), tone(at(2), 0.02)] : [tone(at(0), 0.9), tone(at(0), 0.7), tone(at(1), 0.62), tone(at(2), 0.82)]);
   top1 = tone(at(0), dark ? 0.03 : 0.74).map((v) => Math.round(v * 255)); rim();
-  const root = document.documentElement.style; root.setProperty("--accent", beam.length ? css(tone([at(0)[0], 0.8], dark ? 0.42 : 0.14)) : "var(--ink)"); if (beam.length) root.setProperty("--lit", css(tone([at(0)[0], 0.85], 0.45))); else root.removeProperty("--lit"); root.setProperty("--accent-wash", beam.length ? css(tone([at(0)[0], 0.45], dark ? 0.035 : 0.76)) : "var(--held)");
+  const root = document.documentElement.style, put = (name, v) => v ? root.setProperty(name, v) : root.removeProperty(name), own = beam.length && main[1] > 0.12 ? paint(main, dark ? "dark" : "light") : null, under = dark ? hex("#29292d") : hex("#f0f0f3");
+  put("--ground", beam.length && css(tone([at(0)[0], 0.45], dark ? 0.035 : 0.76))); put("--accent", own && css(own)); put("--accent-wash", own && css(rgbOf(blend(labOf(under), labOf(own), dark ? 0.055 : 0.06)))); put("--lit", own && css(rgbOf(blend(labOf(paint(main, "dark")), [1, 0, 0], 0.16))));
 }
 /** The system draws its own bar above ours. Both are given one colour here, and change together, so the window is one surface. */
 let top1 = [11, 11, 13], edge = null, edgeTo = "", edgeId = 0, taken = true;
@@ -229,7 +241,7 @@ document.addEventListener("close", () => rim(), true); { const open = HTMLDialog
 async function light(url) {
   if (url === lit) return; lit = url;
   if (url && !hues.has(url)) { const r = await api("tint", { url }); hues.set(url, r.colours || []); }
-  if (lit === url) { beam = (url && hues.get(url)) || []; shine(); }
+  if (lit === url) { beam = (url && hues.get(url)) || []; shine(); filmAgain(); }
 }
 const OUT = "cubic-bezier(.16,1,.3,1)";
 const play = (el, frames, o) => !calm.matches && el?.animate ? el.animate(frames, { easing: OUT, duration: 420, fill: "backwards", ...o }) : null;
@@ -745,8 +757,8 @@ function drawSong() {
     h("div", { "data-k": "key" }, h("label", { for: "keySel" }, "คีย์", h("small", {}, from(song.key, d.told?.key) || (f && !f.none && b.key && !f.sure ? "ไม่ค่อยแน่ใจ" : ""))), h("select", { id: "keySel", onchange: (e) => set({ key: e.target.value || undefined, shift: 0 }) }, h("option", { value: "", hidden: true, selected: !b.key }, wait ? "กำลังฟัง" : "เลือก"), [true, false].map((m) => h("optgroup", { label: m ? "Minor" : "Major" }, NOTE.map((_, i) => h("option", { value: plainKey([i, m]), selected: !!b.key && b.key[0] === i && b.key[1] === m }, (m ? MIN : MAJ)[i] + (m ? " minor" : " major")))))),
       h("div.mini", {}, alt ? h("button.soft", { title: "อีกคีย์ที่เป็นไปได้", onclick: () => set({ key: plainKey(alt), shift: 0 }) }, "หรือ " + keyWord(alt)) : null)));
   const press = (n) => (e) => { e.preventDefault(); ring([n]); };
-  const pianoKey = (n, cls, style) => h("button." + cls + (notes.includes(n % 12) ? ".in" : "") + (k && n % 12 === k[0] ? ".root" : ""), { "data-k": "n" + n, style, tabindex: "-1", "aria-label": NOTE[n % 12], onpointerdown: press(60 + n) }, notes.includes(n % 12) ? h("span", {}, NOTE[n % 12]) : "");
-  const piano = h("div.piano", { role: "group", "aria-label": k ? "โน้ตที่ร้องได้ในคีย์ " + keyWord(k) : "เปียโน" }, h("div.bedkeys", {}, [...PIANO, ...PIANO.map((n) => n + 12)].map((n) => pianoKey(n, "w")), [0, 1].flatMap((o) => BLACK.map(([n, at]) => pianoKey(n + o * 12, "b", { left: ((at + o * 7) / 14) * 100 + "%" })))));
+  const pianoKey = (n, cls, style) => h("button." + cls + (notes.includes(mod12(n)) ? ".in" : "") + (k && mod12(n) === k[0] ? ".root" : ""), { "data-k": "n" + n, style, tabindex: "-1", "aria-label": NOTE[mod12(n)], onpointerdown: press(60 + n) }, notes.includes(mod12(n)) ? h("span", {}, NOTE[mod12(n)]) : "");
+  const piano = h("div.piano", { role: "group", "aria-label": k ? "โน้ตที่ร้องได้ในคีย์ " + keyWord(k) : "เปียโน" }, h("div.keybed", {}, [-12, 0, 12, 24].map((o) => h("div.oct", { "data-k": "o" + o }, PIANO.map((n, i) => pianoKey(n + o, "w", { left: (i / 7) * 100 + "%", "--x": (i / 6) * 100 + "%" })), BLACK.map(([n, at]) => pianoKey(n + o, "b", { left: (at / 7) * 100 - 4.5 + "%", "--x": (((at / 7) * 100 - 4.5) / 91) * 100 + "%" }))))));
   const g = songGrid(d), mine = g?.used.length ? g.used.slice(0, 8).map(([n, q]) => [mod12(n + shift), q]) : k && chordsOf(k);
   const chords = h("div.chords", { role: "group", "aria-label": g?.used.length ? "คอร์ดในเพลงนี้" : "คอร์ดที่เข้ากับคีย์นี้" }, mine ? [h("span.dim", {}, g?.used.length ? "คอร์ดในเพลง" : "คอร์ดที่เข้ากัน"), mine.map(([n, q]) => h("button.soft", { "data-k": "c" + n + q, title: "ฟังคอร์ด", onclick: () => ringChord([n, q]) }, noteOf(k, n) + q))] : h("span.dim", {}, wait ? "กำลังฟังเพลงเพื่อหาคีย์และ BPM" : "เลือกคีย์เพื่อดูโน้ตและคอร์ดที่เข้ากัน"));
   const step = (name, text, sub, less, more, lo, hi) => h("div.step", {}, h("b", {}, name), h("div", {}, h("button.soft", { "aria-label": name + " ลด", disabled: lo, onclick: less }, "−"), h("span", { "aria-live": "polite" }, text, h("small", {}, sub)), h("button.soft", { "aria-label": name + " เพิ่ม", disabled: hi, onclick: more }, "+")));
