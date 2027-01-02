@@ -166,6 +166,28 @@ if not v.get("error"):
     for spec in ({"format": "mp4", "quality": 1080, "shape": "9:16", "fit": "blur", "loud": -14}, {"format": "prores"}):
         made(api("convert", {"items": [{"id": f["id"]}], "spec": spec})["added"])
 shot("2-files")
+
+# a beat with known answers, and a clip with three cuts
+own = HOME / ("python/python.exe" if WIN else "venv/bin/python")
+beat, film = SHOTS.resolve().parent / "ทดสอบ beat.wav", SHOTS.resolve().parent / "ทดสอบ film.mp4"
+subprocess.run([str(own), "tests/make_beat.py", str(beat)], check=True)
+subprocess.run([str(HOME / ("bin/ffmpeg.exe" if WIN else "bin/ffmpeg")), "-v", "error", "-y", *(x for n in ("testsrc2", "smptehdbars", "mandelbrot", "rgbtestsrc") for x in ("-f", "lavfi", "-t", "2", "-i", f"{n}=s=640x360:r=25")),
+                "-filter_complex", "[0][1][2][3]concat=n=4,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", str(film)], check=True)
+b, c = api("local", {"paths": [str(beat)]})["files"][0], api("local", {"paths": [str(film)]})["files"][0]
+t = time.time()
+k = api("song", {"url": b["url"]})
+check("hears tempo, key and chords", round(k.get("bpm") or 0) == 128 and k.get("key") == "F#m" and len(k.get("chords") or []) > 10, f"{k.get('bpm')} {k.get('key')} {len(k.get('chords') or [])} chords in {time.time() - t:.1f} s")
+t = time.time()
+cuts = [x[0] for x in api("shots", {"url": c["url"]}).get("cuts", [])]
+check("finds the cuts", cuts == [50, 100, 150], f"{cuts} in {time.time() - t:.1f} s")
+one = next(t for t, n in zip(k["beats"], k["place"]) if n == 1)
+at = [[t, n] for t, n in zip(k["beats"], k["place"])]
+for to, end in (("premiere", ".xml"), ("resolve", ".edl")):
+    j = made(api("convert", {"items": [{"id": b["id"], "section": [one, one + 7.5], "song": {"on": True, "loop": 4, "shift": 2 if WIN else 0, "know": {"bpm": 128, "key": "F#m", "steady": True, "first": k["first"], "start": 0}, "marks": {"to": to, "fps": "24", "at": at}}}], "spec": {"format": "wav"}})["added"])[0]
+    names = [Path(f["path"]).name for f in j["files"]]
+    check(f"a loop with markers for {to}", len(names) == 2 and f"loop 4 bars 128 BPM {'G#m' if WIN else 'F#m'}" in names[0] and names[1].endswith(end) and abs(j["files"][0]["duration"] - 7.5) < 1e-3, names)
+j = made(api("convert", {"items": [{"id": c["id"]}], "spec": {"format": "mp4", "shots": {"cut": [[0, 50], [50, 100], [100, 150], [150, 200]], "fps": "25/1", "out": ["clips", "stills", "board", "list"]}}})["added"])[0]
+check("shots, stills, moodboard and timeline", len(j["files"]) >= 10, len(j["files"]))
 y = api("probe", {"url": "https://www.youtube.com/watch?v=jNQXAC9IVRw"})  # YouTube often turns such computers away, so this only tells
 print("::notice::YouTube from here:", (y.get("error") or {}).get("msg") or y.get("title"))
 

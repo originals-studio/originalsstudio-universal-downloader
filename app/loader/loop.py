@@ -29,12 +29,37 @@ def around(section, dur):
     return [max(0, section[0] - LEAD), min(dur, section[1] + LEAD) if dur else section[1] + LEAD]
 
 
+_late = {}
+
+
 def late(change):
-    """Stretching sets a beat down some thousandths early or late, by how much it stretches: measured on clicks, for both ways of doing it."""
-    if m := re.match(r"rubberband=pitch=([\d.]+):tempo=([\d.]+)", change[0] if change else ""):
-        return 0.030 * (float(m[2]) / float(m[1]) - 1)
-    m = re.match(r"atempo=([\d.]+)", change[-1] if change else "")
-    return -0.0185 * float(m[1]) ** -0.7 if m else 0
+    """Stretching sets every beat down some thousandths early or late, by how much it stretches and by which FFmpeg does it. So that one is asked: clicks go in, and it shows where they come out."""
+    if not change:
+        return 0
+    import numpy as np
+    from . import engine as E
+    key = ",".join(change)
+    if key not in _late:
+        rate = 48000
+        if m := re.match(r"rubberband=pitch=[\d.]+:tempo=([\d.]+)", key):
+            speed = float(m[1])
+        else:
+            speed = float(re.search(r"atempo=([\d.]+)", key)[1]) * int(re.search(r"asetrate=(\d+)", key)[1]) / int(re.search(r"aresample=(\d+)", key)[1])
+        x, t = np.zeros(rate * 11, "f4"), 0.5 + np.arange(24) * 0.4137
+        ring = 0.8 * np.exp(-np.arange(2400) / 200) * np.sin(2 * np.pi * 1400 * np.arange(2400) / rate)
+        for i in (t * rate).round().astype(int):
+            x[i:i + len(ring)] += ring
+        r = subprocess.run([E.tool("ffmpeg"), "-v", "error", "-f", "f32le", "-ar", str(rate), "-ac", "1", "-i", "-", "-af", f"{key},aresample={rate}", "-f", "f32le", "-"],
+                           input=x.tobytes(), capture_output=True, timeout=60, **E.NO_WINDOW)
+        y = np.frombuffer(r.stdout[:len(r.stdout) // 4 * 4], "<f4").astype("f8")
+        off, ref, k = [], np.zeros(5200), 2600
+        ref[k:] = np.exp(-np.arange(k) / 100)  # a click starts at once and dies away: its power looks like this
+        for c in (t / speed * rate).round().astype(int):
+            if c + k + 32 <= len(y):
+                power = np.convolve(y[c - k - 32:c + k + 32] ** 2, np.ones(64) / 64, "same")[32:-32]
+                off.append((np.argmax(np.correlate(power, ref, "full")) - (2 * k - 1)) / rate)
+        _late[key] = float(np.median(off)) if len(off) > 9 and abs(np.median(off)) < 0.053 else 0
+    return _late[key]
 
 
 def cut(src, a, start, bars, bpm, change, speed, dest):
