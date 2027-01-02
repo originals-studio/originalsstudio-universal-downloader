@@ -269,10 +269,10 @@ class App:
         m = re.fullmatch(r"/media/([0-9a-f]{16})/thumb\.jpg", url)
         if m and url not in self.tints:
             p = self.media(m[1], "thumb.jpg")
-            self.tints[url] = tint(p) if p and p.exists() else []
+            self.tints[url] = tint(p) if p and p.exists() else {"colours": [], "paints": []}
         if url not in self.tints and url.startswith(("http://", "https://")) and (url in self.pics or any(j.get("thumb") == url for j in self.jobs.jobs)):
             self.tints[url] = tint(url)
-        return {"colours": self.tints.get(url, [])}
+        return self.tints.get(url) or {"colours": [], "paints": []}
 
     def api_search(self, q):
         """Clips by name, for when there is no link."""

@@ -308,21 +308,23 @@ def test_names():
 
 
 def test_colours_of_a_cover():
-    from loader.tint import colours, pixels, tint
+    from loader.tint import colours, paints, pixels, tint
     red = [(200, 30, 30)] * 900 + [(20, 60, 200)] * 500 + [(128, 128, 128)] * 200
     got = colours(red)
     assert [h // 60 for h, _ in got] == [0, 3], got  # the red first, then the blue
     assert colours([(90, 90, 90)] * 1600) == []  # a grey picture stays grey
     assert pixels(b"not a picture") == []
-    assert tint("http://127.0.0.1:9/none.jpg") == []  # no picture is no problem
+    got = paints(red)
+    assert [round(c[3], 2) for c in got] == [0.56, 0.31, 0.12] and got[0][1] > 0.15 and got[1][2] < -0.15 and abs(got[2][1]) < 0.01  # each as it is, never mixed
+    assert tint("http://127.0.0.1:9/none.jpg") == {"colours": [], "paints": []}  # no picture is no problem
 
 
 def test_tint_only_for_known_covers(monkeypatch):
     from loader import server
     seen = []
-    monkeypatch.setattr(server, "tint", lambda u: seen.append(u) or [[10, 0.5]])
+    monkeypatch.setattr(server, "tint", lambda u: seen.append(u) or {"colours": [[10, 0.5]], "paints": []})
     app = server.App()
-    assert app.api_tint("http://192.168.1.1/admin") == {"colours": []} and not seen
+    assert app.api_tint("http://192.168.1.1/admin") == {"colours": [], "paints": []} and not seen
     app.pics.add("https://i.example/a.jpg")
     assert app.api_tint("https://i.example/a.jpg")["colours"] and app.api_tint("https://i.example/a.jpg")["colours"] and len(seen) == 1
 

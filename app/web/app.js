@@ -176,32 +176,42 @@ const findLinks = (t) => [...new Set((t.match(/https?:\/\/[^\s"'<>]+/gi) || []).
 /* ------------------------------------------------------------ light: every colour in the window comes from the cover in view */
 /* the moving backgrounds need the graphics card. Whatever it does, the program itself opens */
 const art = (make, box, none) => { try { return make(box); } catch (e) { box.replaceChildren(); reportError(e); return none; } };
-const silk = art(window.Silk, $("silk"), { colours() {}, stir() {} }), heat = art(window.Heat, $("heat"), { show() {}, light() {} }), hues = new Map(); let lit = "none", beam = [];
+const silk = art(window.Silk, $("silk"), { colours() {}, stir() {} }), heat = art(window.Heat, $("heat"), { show() {}, light() {} }), hues = new Map(); let lit = "none", beam = [], coat = [];
 /** A colour of this hue with exactly this much light (WCAG luminance), so words on it are always readable. */
 function tone([h, s], y) {
   const f = (n, l) => { const k = (n + h / 30) % 12, a = s * Math.min(l, 1 - l); return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); }, rgb = (l) => [f(0, l), f(8, l), f(4, l)];
   const lum = (c) => c.reduce((t, v, i) => t + (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i], 0);
   let a = 0, b = 1; for (let i = 0; i < 18; i++) { const m = (a + b) / 2; lum(rgb(m)) < y ? (a = m) : (b = m); } return rgb(a);
 }
-/* The colour of the controls. A formula gives every hue the same light, which turns red to salmon and yellow to mustard; so each hue has a colour picked by eye, for dark and for light, and the ones between are mixed as the eye sees them (OKLab). */
-const PAINT = { dark: ["#ff5c52", "#ff8340", "#ffae33", "#f7cf4a", "#b9dc58", "#4fd58b", "#35d3bd", "#4cc7ef", "#5ea4ff", "#8a90ff", "#ab8cff", "#e07fe8", "#ff6f9f"], light: ["#d22f27", "#c2490c", "#a65800", "#946000", "#4f7a12", "#0f7a4c", "#0b7772", "#0b7296", "#1c60dc", "#4b4ae0", "#6b41dc", "#a12bb4", "#c8235f"] };
+/* The colours of the controls are taken from the cover itself, the way Apple Music dresses an album: a light colour that is really in the picture (a dark one on white), as quiet as it is there.
+   When the picture has none that can be read, white or black with a breath of its main colour; never a strong colour made up from a hue. */
 const labOf = (c) => { const [r, g, b] = c.map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4), q = [[0.4122214708, 0.5363325363, 0.0514459929], [0.2119034982, 0.6806995451, 0.1073969566], [0.0883024619, 0.2817188376, 0.6299787005]].map((m) => Math.cbrt(m[0] * r + m[1] * g + m[2] * b)); return [[0.2104542553, 0.793617785, -0.0040720468], [1.9779984951, -2.428592205, 0.4505937099], [0.0259040371, 0.7827717662, -0.808675766]].map((m) => m[0] * q[0] + m[1] * q[1] + m[2] * q[2]); };
 const rgbOf = ([L, a, b]) => { const q = [L + 0.3963377774 * a + 0.2158037573 * b, L - 0.1055613458 * a - 0.0638541728 * b, L - 0.0894841775 * a - 1.291485548 * b].map((v) => v ** 3); return [[4.0767416621, -3.3077115913, 0.2309699292], [-1.2684380046, 2.6097574011, -0.3413193965], [-0.0041960863, -0.7034186147, 1.707614701]].map((m) => m[0] * q[0] + m[1] * q[1] + m[2] * q[2]).map((v) => Math.min(1, Math.max(0, v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055))); };
-const hex = (t) => [1, 3, 5].map((i) => parseInt(t.slice(i, i + 2), 16) / 255), angle = ([, a, b]) => (Math.atan2(b, a) * 180 / Math.PI + 360) % 360, blend = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
-/** The control colour that belongs to a cover of this hue: softer when the cover itself is pale. */
-function paint([h, s], mode) {
-  const row = PAINT[mode].map((c) => labOf(hex(c))), at = PAINT.dark.map((c) => angle(labOf(hex(c)))), want = angle(labOf(tone([h, 1], 0.3))), from = (x, y) => (y - x + 360) % 360;
-  let i = 0; at.forEach((x, n) => { if (from(x, want) < from(at[i], want)) i = n; }); const j = (i + 1) % at.length, c = blend(row[i], row[j], from(at[i], want) / from(at[i], at[j]));
-  const k = Math.min(1, 0.62 + s * 0.6); return rgbOf([c[0], c[1] * k, c[2] * k]);
+const strong = ([, a, b]) => Math.hypot(a, b), soften = ([L, a, b], light, most, least = 0) => { const c = Math.hypot(a, b) || 1e-6, k = Math.min(most, Math.max(least, c)) / c; return [light, a * k, b * k]; };
+const onScreen = ([L, a, b]) => { let k = 1; const fits = () => { const c = rgbOf([L, a * k, b * k]), back = labOf(c); return Math.hypot(back[1] - a * k, back[2] - b * k) < 0.012; }; while (k > 0.1 && !fits()) k -= 0.05; return rgbOf([L, a * k, b * k]); };   // as strong as a screen can show at this lightness, without turning into another hue
+const best = (list, worth) => list.reduce((x, c) => !x || worth(c) > worth(x) ? c : x, null), mainOf = (paints) => best(paints, (c) => c[3] ** 0.6 * (0.02 + strong(c)));
+function dress(paints, dark) {
+  const main = mainOf(paints), vivid = best(paints, (c) => c[3] ** 0.35 * strong(c)),
+    mine = best(paints.filter((c) => c[3] >= 0.01 && (dark ? c[0] >= 0.68 : c[0] <= 0.52 && c[0] >= 0.16)), (c) => Math.sqrt(c[3]) * (0.25 + 7 * strong(c)));
+  const accent = mine && strong(mine) > 0.025 ? soften(mine, dark ? Math.max(strong(mine) < 0.095 ? 0.85 : 0.79, mine[0]) : Math.min(0.48, Math.max(0.3, mine[0])), dark ? 0.13 : 0.16) : soften(main, dark ? 0.93 : 0.27, dark ? 0.035 : 0.05);
+  return { accent, panel: soften(main, 0.208, 0.016), lit: strong(vivid) > 0.03 ? soften(vivid, Math.min(0.84, Math.max(0.64, vivid[0])), 0.19, 0.07) : [0.78, 0, 0] };
 }
+/** The hues behind the window, led by the colour that fills the cover rather than by its loudest spot. */
+function lead(beam, paints) {
+  const main = paints.length && mainOf(paints); if (!main || strong(main) < 0.035) return beam;
+  const [r, g, b] = rgbOf(main), top = Math.max(r, g, b), d = top - Math.min(r, g, b), h = (60 * (top === r ? (g - b) / d : top === g ? 2 + (b - r) / d : 4 + (r - g) / d) + 360) % 360, off = (c) => Math.abs(((c[0] - h + 540) % 360) - 180);
+  const own = beam.find((c) => off(c) < 32) || [h, d / top]; return [own, ...beam.filter((c) => c !== own)];
+}
+/** A dark yellow looks green, so gold and straw go to amber when they are dark. */
+const amber = (h) => h > 40 && h < 95 ? (h < 66 ? 40 + (h - 40) * 0.15 : 43.9 + (h - 66) * 1.762) : h;
 function shine() {
   const dark = document.documentElement.dataset.theme !== "light", main = beam[0], turn = (h) => ((h - main[0] + 540) % 360) - 180, near = (h) => main[0] + Math.max(-16, Math.min(16, turn(h))),
-    base = main ? [main[0], near(beam[1]?.[0] ?? main[0] + 14), near(beam[2]?.[0] ?? main[0] - 14)].map((h) => [(h + 360) % 360, Math.min(0.8, Math.max(0.4, main[1]))]) : [[230, 0.025]], at = (i) => base[i % base.length],  // one family of colour, never a rainbow
+    base = main ? [main[0], near(beam[1]?.[0] ?? main[0] + 14), near(beam[2]?.[0] ?? main[0] - 14)].map((h) => [dark ? amber((h + 360) % 360) : (h + 360) % 360, Math.min(0.8, Math.max(0.4, main[1]))]) : [[230, 0.025]], at = (i) => base[i % base.length],  // one family of colour, never a rainbow
     css = (c) => `rgb(${c.map((v) => Math.round(v * 255)).join()})`;
   silk.colours(dark ? [tone(at(0), 0.008), tone(at(0), 0.045), tone(at(1), beam.length ? 0.1 : 0.12), tone(at(2), 0.02)] : [tone(at(0), 0.9), tone(at(0), 0.7), tone(at(1), 0.62), tone(at(2), 0.82)]);
   top1 = tone(at(0), dark ? 0.03 : 0.74).map((v) => Math.round(v * 255)); rim();
-  const root = document.documentElement.style, put = (name, v) => v ? root.setProperty(name, v) : root.removeProperty(name), own = beam.length && main[1] > 0.12 ? paint(main, dark ? "dark" : "light") : null, under = dark ? hex("#29292d") : hex("#f0f0f3");
-  put("--ground", beam.length && css(tone([at(0)[0], 0.45], dark ? 0.035 : 0.76))); put("--accent", own && css(own)); put("--accent-wash", own && css(rgbOf(blend(labOf(under), labOf(own), dark ? 0.055 : 0.06)))); put("--lit", own && css(rgbOf(blend(labOf(paint(main, "dark")), [1, 0, 0], 0.16))));
+  const root = document.documentElement.style, put = (name, v) => v ? root.setProperty(name, css(v)) : root.removeProperty(name), own = coat.length ? dress(coat, dark) : null;
+  put("--ground", beam.length && tone([at(0)[0], 0.45], dark ? 0.035 : 0.76)); put("--accent", own && onScreen(own.accent)); put("--lit", own && onScreen(own.lit)); put("--panel", own && dark && onScreen(own.panel));
 }
 /** The system draws its own bar above ours. Both are given one colour here, and change together, so the window is one surface. */
 let top1 = [11, 11, 13], edge = null, edgeTo = "", edgeId = 0, taken = true;
@@ -240,8 +250,8 @@ for (const [is, away] of [["blur", true], ["focus", false]]) addEventListener(is
 document.addEventListener("close", () => rim(), true); { const open = HTMLDialogElement.prototype.showModal; HTMLDialogElement.prototype.showModal = function () { open.call(this); rim(); }; }
 async function light(url) {
   if (url === lit) return; lit = url;
-  if (url && !hues.has(url)) { const r = await api("tint", { url }); hues.set(url, r.colours || []); }
-  if (lit === url) { beam = (url && hues.get(url)) || []; shine(); filmAgain(); }
+  if (url && !hues.has(url)) { const r = await api("tint", { url }); hues.set(url, r); }
+  if (lit === url) { const r = (url && hues.get(url)) || {}; coat = r.paints || []; beam = lead(r.colours || [], coat); shine(); filmAgain(); }
 }
 const OUT = "cubic-bezier(.16,1,.3,1)";
 const play = (el, frames, o) => !calm.matches && el?.animate ? el.animate(frames, { easing: OUT, duration: 420, fill: "backwards", ...o }) : null;
