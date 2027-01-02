@@ -20,6 +20,8 @@ from pathlib import Path
 import numpy as np
 from make import Graph, TP
 from onnx import helper as H
+import os
+Q=set(filter(None,os.environ.get("Q","").split(",")))
 
 T, F, STEPS, PATCHES, HEARD, HD = 801, 1025, 200, 8, 1024, 64
 FILES = {"small.bin": ("v1-Small", ["encoder", "separator"]), "large-e.bin": ("v1-Large", ["encoder"]),
@@ -84,15 +86,33 @@ class Net(Graph):
 
     def rms(self, x, name, eps):
         y = self.cast(x, TP.FLOAT)  # the squares do not fit in half precision
+        if "norm" in Q:
+            w = self.weight(name + ".weight"); n = self.w[name + ".weight"].shape[0]
+            y = self.op("SimplifiedLayerNormalization", y, self.const(np.ones(n), np.float32), axis=-1, epsilon=max(eps, 1e-24), stash_type=1)
+            return self.op("Mul", self.cast(y, self.t), w)
         size = self.op("Sqrt", self.op("Add", self.op("ReduceMean", self.op("Mul", y, y), axes=[-1], keepdims=1), self.const(max(eps, 1e-24), np.float32)))
         return self.op("Mul", self.cast(self.op("Div", y, size), self.t), self.weight(name + ".weight"))
 
     def layer(self, x, name=None):
         y = self.cast(x, TP.FLOAT)
+        if "norm" in Q and name:
+            n = self.w[name + ".weight"].shape[0]
+            y = self.cast(self.op("LayerNormalization", y, self.const(np.ones(n), np.float32), self.const(np.zeros(n), np.float32), axis=-1, epsilon=1e-5), self.t)
+            return self.op("Add", self.op("Mul", y, self.weight(name + ".weight")), self.weight(name + ".bias"))
         y = self.op("Sub", y, self.op("ReduceMean", y, axes=[-1], keepdims=1))
         size = self.op("Sqrt", self.op("Add", self.op("ReduceMean", self.op("Mul", y, y), axes=[-1], keepdims=1), self.const(1e-5, np.float32)))
         y = self.cast(self.op("Div", y, size), self.t)
         return self.op("Add", self.op("Mul", y, self.weight(name + ".weight")), self.weight(name + ".bias")) if name else y
+
+    def gelu(self, x):
+        return self.op("Gelu", x, domain="com.microsoft") if "gelu" in Q else super().gelu(x)
+
+    def mha(self, qkv, n, h, hd, angles):
+        """qkv [rows, n, 3 h hd] -> [rows, n, h hd], and v"""
+        q, k, v = self.op("Split", qkv, self.const([h * hd] * 3), out=3, axis=-1)
+        cos, sin = self.const(np.cos(angles).astype(np.float32)), self.const(np.sin(angles).astype(np.float32))
+        q, k = (self.op("RotaryEmbedding", x, self.const([0]), cos, sin, domain="com.microsoft", interleaved=0) for x in (q, k))
+        return self.op("MultiHeadAttention", q, k, v, domain="com.microsoft", num_heads=h), v
 
     def silu(self, x):
         return self.op("Mul", x, self.op("Sigmoid", x))
@@ -130,7 +150,7 @@ class Net(Graph):
         self.nodes[-1].output[0] = name
         g = H.make_graph(self.nodes, "separator", ins, [H.make_empty_tensor_value_info(name)], self.inits)
         g.output[0].type.tensor_type.elem_type = TP.FLOAT
-        m = H.make_model(g, opset_imports=[H.make_opsetid("", 17)], producer_name="Originals Studio")
+        m = H.make_model(g, opset_imports=[H.make_opsetid("", 17), H.make_opsetid("com.microsoft", 1)], producer_name="Originals Studio")
         m.ir_version = 8
         Path(path).write_bytes(m.SerializeToString())
 
@@ -156,8 +176,11 @@ def encoder(g, path):
     hear(x)
     for i in range(s["depth"]):
         p = f"e.blocks.{i}."
-        q, k, v = g.heads(g.linear(g.layer(x, p + "attention_norm"), p + "qkv"), STEPS * PATCHES, heads, hd, angles)
-        y = g.shape(g.turn(g.look(q, k, v), 0, 2, 1, 3), 1, STEPS * PATCHES, w)
+        if "mha" in Q:
+            y = g.mha(g.linear(g.layer(x, p + "attention_norm"), p + "qkv"), STEPS * PATCHES, heads, hd, angles)[0]
+        else:
+            q, k, v = g.heads(g.linear(g.layer(x, p + "attention_norm"), p + "qkv"), STEPS * PATCHES, heads, hd, angles)
+            y = g.shape(g.turn(g.look(q, k, v), 0, 2, 1, 3), 1, STEPS * PATCHES, w)
         x = g.op("Add", x, g.linear(y, p + "attention_out"))
         a, b = g.op("Split", g.linear(g.layer(x, p + "feed_forward_norm"), p + "feed_forward_in"), g.const([4 * w] * 2), out=2, axis=-1)
         x = g.op("Add", x, g.linear(g.op("Mul", g.silu(a), b), p + "feed_forward_out"))
@@ -245,6 +268,13 @@ def separator(g, path, few):
 
         def attend(x):
             x = g.rms(x, p + "attention.norm", 0)
+            if "mha" in Q:
+                y, v = g.mha(g.linear(x, p + "attention.qkv"), n, h, HD, angles)
+                y = g.shape(y, -1, n, h, HD)
+                if s["gain"]:
+                    y = g.op("Add", y, g.op("Mul", g.shape(v, -1, n, h, HD), g.turn(g.weight(p + "attention.value_gain"), 1, 0, 2)))
+                gate = g.op("Unsqueeze", g.op("Sigmoid", g.linear(x, p + "attention.gate")), g.const([3]))
+                return g.linear(g.shape(g.op("Mul", y, gate), -1, n, h * HD), p + "attention.out")
             q, k, v = g.heads(g.linear(x, p + "attention.qkv"), n, h, HD, angles)
             y = g.look(q, k, v)
             if s["gain"]:
@@ -307,7 +337,9 @@ def main(src, weights, packs, out):
     encoder(graph("small.bin", True), out / "small-e.onnx")
     separator(graph("small.bin", True), out / "small-s.onnx", 4)
     encoder(graph("small.bin", False), out / "small-e-cpu.onnx")
-    separator(graph("small.bin", False), out / "small-s-cpu.onnx", 8)
+    separator(graph("small.bin", False), out / "small-s-cpu.onnx", int(os.environ.get("FEW","8")))
+    if os.environ.get("ONLY"):
+        return
     encoder(graph("large-e.bin", True), out / "large-e.onnx")
     separator(graph("large-v.bin", True), out / "large-s.onnx", 8)
     for p in sorted([*packs.iterdir(), *out.iterdir()]):

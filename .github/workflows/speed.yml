@@ -1,0 +1,35 @@
+name: Speed
+on:
+  push:
+    paths: [.github/workflows/speed.yml, tests/speed_*]
+permissions:
+  contents: read
+jobs:
+  card:
+    strategy:
+      fail-fast: false
+      matrix:
+        q: [none, "mha", "norm,gelu", "mha,norm,gelu"]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: |
+          pip install -q numpy onnx certifi
+          curl -sL https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/1.24.4 -o ort.zip && python -m zipfile -e ort.zip ort
+          mkdir -p standin && cp ort/runtimes/win-x64/native/onnxruntime.dll standin/
+      - run: cl -nologo -std:c++17 -EHsc -O2 -Iort/build/native/include tests/dml_stand_in.cpp -Fe:standin/run.exe -link ort/runtimes/win-x64/native/onnxruntime.lib d3d12.lib dxgi.lib dxguid.lib psapi.lib
+        shell: cmd
+      - run: python tests/speed_card.py "${{ matrix.q }}"
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q numpy certifi && python tests/speed_mac.py
