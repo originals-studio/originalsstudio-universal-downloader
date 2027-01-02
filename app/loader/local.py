@@ -44,6 +44,7 @@ NAME = {"mp4": "H.264", "hevc": "HEVC", "mov": "MOV", "prores": "ProRes", "mkv":
 SHAPES = {"16:9": (16, 9), "9:16": (9, 16), "1:1": (1, 1), "4:5": (4, 5)}
 NOT_READ = "อ่านไฟล์นี้ไม่ได้ ไฟล์อาจเสีย หรือเป็นแบบที่โปรแกรมยังไม่รู้จัก"
 quiet = {"stdin": subprocess.DEVNULL, "capture_output": True, **E.NO_WINDOW}
+WAS = re.compile(r" \d{2,3}(\.\d+)? BPM [A-G]#?m?(?= |$)")
 
 
 def natural(p):
@@ -443,7 +444,7 @@ def make(req):
         out, ext = still(srcs[0], infos[0], req["srcs"][0], spec, fmt, tmp, on), fmt["ext"]
     else:
         outs, ext, extra = single(srcs[0], infos[0], req["srcs"][0], spec, fmt, tmp, gpu, on, warnings)
-        out, tail = outs[0][0], extra
+        out, tail, stem = outs[0][0], extra, spec.get("_stem") or stem
     if spec.get("shape") and fmt["kind"] != "audio":
         tail += " " + spec["shape"].replace(":", "x")
     if spec["format"] == "proxy":
@@ -501,7 +502,10 @@ def single(src, info, item, spec, fmt, tmp, gpu, on, warnings, exact=0):
         change = E.stretch(steps, speed, int(a.get("sample_rate") or 48000)) + ([f"adelay={pad * 1000 / speed:.3f}:all=1"] if pad else [])
         spec.update(_know={"bpm": bpm, "key": k}, _goes=(sec[0] if sec else 0, speed, pad), _loop=bool(round_))
         if want.get("name", True):
-            said = {} if steps or speed != 1 else M.said(src.stem)
+            said = M.said(src.stem)
+            if steps or speed != 1 or round_:  # a name we gave ends in what the song was: now it says what it is
+                said = {}
+                spec["_stem"] = WAS.sub("", src.stem)
             extra = "".join(f" {x}" for x in [f"{bpm:g} BPM" if bpm and said.get("bpm") != bpm else "", k if k and said.get("key") != k else ""] if x)
         if round_:
             extra = f" loop {round_[0]} bars" + extra

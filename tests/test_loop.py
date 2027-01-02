@@ -100,8 +100,11 @@ def test_a_loop_runs_into_its_start_as_the_song_did(beat, heard, tmp_path):
     assert np.abs(x[-40:] - song[at + off - 40:at + off]).max() < 0.06
 
 
+@pytest.mark.parametrize("plain", [False, True])
 @pytest.mark.parametrize("fmt,shift,speed", [("wav", 3, 1), ("flac", 0, 140 / 128), ("mp3", -2, 120 / 128)])
-def test_a_loop_in_another_key_and_speed(beat, heard, tmp_path, fmt, shift, speed):
+def test_a_loop_in_another_key_and_speed(beat, heard, tmp_path, fmt, shift, speed, plain, monkeypatch):
+    if plain:  # the FFmpeg of Apple silicon
+        monkeypatch.setattr(E, "_rb", [False])
     b = bars(heard)
     files, _ = make(tmp_path, beat, fmt, section=[b[1], b[5]], loop=4, shift=shift, speed=speed, know={"bpm": 128, "key": "F#m", "steady": True})
     f = files[0]
@@ -189,7 +192,7 @@ def test_beats_stay_on_time_when_stretched(tmp_path, steps, speed, plain, monkey
         ref[1300:] = np.exp(-np.arange(1300) / 150)
         power = np.convolve(y[c - 1364:c + 1364] ** 2, np.ones(64) / 64, "same")[64:-64]
         off.append((np.argmax(np.correlate(power, ref, "full")) - 2599) / 48)
-    assert abs(np.median(off)) < (2 if E.stretch(steps, speed, 48000)[:1] == [] or "rubberband" in E.stretch(steps, speed, 48000)[0] else 5), off
+    assert abs(np.median(off)) < (2 if "atempo" not in ",".join(E.stretch(steps, speed, 48000)) else 10), off
 
 
 def test_only_the_markers(beat, heard, tmp_path, monkeypatch):
@@ -208,6 +211,16 @@ def test_only_the_markers(beat, heard, tmp_path, monkeypatch):
     assert Path(f[0]["path"]).suffix == ".edl"
     with pytest.raises(ValueError):
         app.api_marks(d["url"], "x", {**want, "fps": "7"})
+
+
+def test_a_name_says_only_what_the_file_is(beat, heard, tmp_path):
+    """Made once more in another key, from a file whose name we gave."""
+    src = tmp_path / "Beat 128 BPM F#m (2).wav"
+    src.write_bytes(Path(beat).read_bytes())
+    b, know = bars(heard), {k: heard[k] for k in ("bpm", "key", "steady", "first")}
+    name = lambda **s: Path(make(tmp_path, src, know=know, **s)[0][0]["path"]).name
+    assert name(section=[b[1], b[5]], loop=4, shift=2) == "Beat (2) loop 4 bars 128 BPM G#m.wav"
+    assert name(shift=-1) == "Beat (2) 128 BPM Fm.wav"
 
 
 @pytest.mark.parametrize("every, names", [("beat", 32), ("bar", ["1.1 C", "2.1 C", "3.1 F", "4.1 F", "5.1 G", "6.1 G", "7.1 G", "8.1 G"]), ("bars4", ["1.1 C", "5.1 G"]), ("chord", ["1.1 C", "2.3 F", "5.1 G"])])

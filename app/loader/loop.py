@@ -33,18 +33,16 @@ _late = {}
 
 
 def late(change):
-    """Stretching sets every beat down some thousandths early or late, by how much it stretches and by which FFmpeg does it. So that one is asked: clicks go in, and it shows where they come out."""
-    if not change:
+    """Rubber Band sets every beat down some thousandths early or late, by how much it stretches and by which FFmpeg holds it. So that one is asked: clicks go in, and it shows where they come out."""
+    m = re.match(r"rubberband=pitch=[\d.]+:tempo=([\d.]+)", change[0] if change else "")
+    if not m:
         return 0
     import numpy as np
     from . import engine as E
     key = ",".join(change)
     if key not in _late:
         rate = 48000
-        if m := re.match(r"rubberband=pitch=[\d.]+:tempo=([\d.]+)", key):
-            speed = float(m[1])
-        else:
-            speed = float(re.search(r"atempo=([\d.]+)", key)[1]) * int(re.search(r"asetrate=(\d+)", key)[1]) / int(re.search(r"aresample=(\d+)", key)[1])
+        speed = float(m[1])
         x, t = np.zeros(rate * 11, "f4"), 0.5 + np.arange(24) * 0.4137
         ring = 0.8 * np.exp(-np.arange(2400) / 200) * np.sin(2 * np.pi * 1400 * np.arange(2400) / rate)
         for i in (t * rate).round().astype(int):
@@ -62,6 +60,27 @@ def late(change):
     return _late[key]
 
 
+def near(x, at, src, beat, rate):
+    """FFmpeg's own way of stretching moves each piece of sound by what suits it. Where the first beat really went: what is heard around it in the song is looked for around there. In samples, 0 when unsure."""
+    import numpy as np
+
+    def rises(y, mid, reach):
+        """How much louder it gets, a thousandth at a time."""
+        hop, n = rate // 1000, reach + 8
+        got = np.zeros((2 * n * hop, y.shape[1]), "f4")
+        a = mid - n * hop
+        part = y[max(0, a):max(0, mid + n * hop)]
+        got[max(0, -a):max(0, -a) + len(part)] = part
+        e = np.convolve((got ** 2).sum(1).reshape(-1, hop).sum(1), np.ones(4), "same")
+        e = np.log10(e + e.max() * 1e-3 + 1e-9)
+        return np.maximum(0, e[3:] - e[:-3])[5:-5][:2 * reach]
+
+    a, b = rises(src, beat, 90), rises(x, at, 130)
+    fit = np.array([(a * b[i:i + 180]).sum() / (np.sqrt((a ** 2).sum() * (b[i:i + 180] ** 2).sum()) + 1e-9) for i in range(81)])
+    i = int(np.argmax(fit - np.abs(np.arange(81) - 40) * 0.001))
+    return (i - 40) * (rate // 1000) if fit[i] > 0.5 else 0
+
+
 def cut(src, a, start, bars, bpm, change, speed, dest):
     """start: seconds into src where the first beat is. Writes a WAV of exactly that many bars."""
     import numpy as np
@@ -70,13 +89,18 @@ def cut(src, a, start, bars, bpm, change, speed, dest):
     n, k = round(bars * 240 / bpm * rate), int(JOIN * rate)
     lead = min(LEAD, start)
     take = (n / rate) * speed + lead + LEAD
-    af = ",".join([*change, f"aresample={rate}"])
-    r = subprocess.run([E.tool("ffmpeg"), "-v", "error", "-nostdin", "-ss", f"{start - lead:.6f}", "-t", f"{take:.6f}", "-i", str(src), "-map", f"0:{a['index']}", "-af", af, "-f", "f32le", "-"],
-                       capture_output=True, stdin=subprocess.DEVNULL, timeout=900, **E.NO_WINDOW)
-    x = np.frombuffer(r.stdout[:len(r.stdout) // (4 * ch) * 4 * ch], "<f4").reshape(-1, ch)
-    if len(x) < rate // 10:
-        raise RuntimeError("ffmpeg: no sound for the loop " + r.stderr.decode("utf-8", "replace")[-300:])
+
+    def sound(take, change):
+        r = subprocess.run([E.tool("ffmpeg"), "-v", "error", "-nostdin", "-ss", f"{start - lead:.6f}", "-t", f"{take:.6f}", "-i", str(src), "-map", f"0:{a['index']}", "-af", ",".join([*change, f"aresample={rate}"]), "-f", "f32le", "-"],
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=900, **E.NO_WINDOW)
+        x = np.frombuffer(r.stdout[:len(r.stdout) // (4 * ch) * 4 * ch], "<f4").reshape(-1, ch)
+        if len(x) < rate // 10:
+            raise RuntimeError("ffmpeg: no sound for the loop " + r.stderr.decode("utf-8", "replace")[-300:])
+        return x
+    x = sound(take, change)
     at = round((lead / speed + late(change)) * rate)
+    if change and not change[0].startswith("rubberband"):
+        at = max(0, at + near(x, at, sound(lead + LEAD, []), round(lead * rate), rate))
     y = np.zeros((n, ch), "f4")
     got = x[at:at + n]
     y[:len(got)] = got
