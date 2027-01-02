@@ -4,7 +4,7 @@ name: Real machines
 on:
   workflow_dispatch:
   push:
-    paths: [.github/workflows/real-machines.yml, tests/real_machine.py, tests/separator_machine.py, tests/login_machine.py, app/loader/**, app/web/**]
+    paths: [.github/workflows/real-machines.yml, tests/real_machine.py, tests/separator_machine.py, tests/login_machine.py, tests/test_loop.py, tests/test_shots.py, app/loader/**, app/web/**]
 permissions:
   contents: read
 concurrency:
@@ -50,7 +50,7 @@ jobs:
           export PATH="$H/bin:$PATH" OL_MEDIA="$RUNNER_TEMP/media" PY="$H/venv/bin/python"
           ffmpeg -version | head -1
           bash tests/make_media.sh "$OL_MEDIA"
-          "$PY" -m pytest -q -n 3 --tb=short -o faulthandler_timeout=240 -p no:cacheprovider tests/test_local.py tests/test_engine.py
+          "$PY" -m pytest -q -n 3 --tb=short -o faulthandler_timeout=240 -p no:cacheprovider tests/test_local.py tests/test_engine.py tests/test_loop.py tests/test_shots.py
 
   separator:  # taking a song apart
     strategy:
@@ -113,6 +113,15 @@ jobs:
         env: { INSTALLER: "Universal Downloader Setup.exe" }
       - name: Sign in to a site
         run: '& "$env:LOCALAPPDATA\UniversalDownloader\python\python.exe" tests/login_machine.py shots'
+        env: { PYTHONUTF8: "1" }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Chords, loops, markers and shots
+        run: |
+          python -m pip install -q pytest -r app/requirements.txt
+          $env:PATH = "$env:LOCALAPPDATA\UniversalDownloader\bin;$env:PATH"
+          ffmpeg -version | Select-Object -First 1
+          python -m pytest -q --tb=short -o faulthandler_timeout=240 -p no:cacheprovider tests/test_loop.py tests/test_shots.py
         env: { PYTHONUTF8: "1" }
       - name: Uninstall
         run: |

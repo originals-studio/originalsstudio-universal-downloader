@@ -54,6 +54,11 @@ class FakeTubeIE(InfoExtractor):
             fmts = [v('308', f'{i}.webm', 2560, 1440, 'vp9', 30000), {'format_id': '251', 'url': f'{b}/a.webm', 'ext': 'webm', 'vcodec': 'none', 'acodec': 'opus', 'abr': 160}]
         if i.startswith('big'):  # one large plain file: on a normal server, one that serves slowly, one that ignores ranges
             fmts = [{'format_id': 'pcm', 'url': f'{b}/{i}.wav', 'ext': 'wav', 'vcodec': 'none', 'acodec': 'pcm_s24le', 'abr': 4608}]
+        if i.startswith('cuts'):  # the light picture shows half as many frames; only one of the two in 'cuts-same'
+            fmts = [v('299', 'cuts50.mp4', 1280, 720, 'avc1.64002a', 3000, fps=50), {'format_id': '251', 'url': f'{b}/a.webm', 'ext': 'webm', 'vcodec': 'none', 'acodec': 'opus', 'abr': 160}]
+            if i == 'cuts':
+                fmts[0]['filesize'] = 90_000_000
+                fmts.append(v('160', 'cuts25.mp4', 256, 144, 'avc1.4d400c', 80, fps=25))
         if i == 'dead':
             fmts = [v('1', 'missing.mp4', 1280, 720, 'avc1', 100)]
         names = {'film': 'เบื้องหลังถ่ายโฆษณา วันแรกที่กองถ่ายริมถนน', 'tall': 'รีลแนวตั้ง 9:16', 'beat': '[FREE] Lo-fi Type Beat "ฝนตก"', 'beat-told': 'Dark Trap Type Beat 128 BPM F# Minor', **SONGS}

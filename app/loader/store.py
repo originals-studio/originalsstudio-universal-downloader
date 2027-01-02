@@ -25,6 +25,7 @@ DEFAULTS = {
     "tuned": 1,
     "beside": True,
     "selfUpdate": True,
+    "marks": {"to": "premiere", "fps": "24", "every": "beat"},
     "convPresets": [],
     "convLast": {"format": "mp4"},
     "last": {"kind": "video", "format": "mp4", "quality": 0},

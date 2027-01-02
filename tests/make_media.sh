@@ -44,3 +44,13 @@ cat > subs.json3 <<'J'
 {"events":[{"tStartMs":0,"dDurationMs":12000},{"tStartMs":1000,"dDurationMs":4000,"segs":[{"utf8":"สวัสดี"},{"utf8":"ครับ"}]},{"tStartMs":3000,"dDurationMs":2000,"segs":[{"utf8":"\n"}]},{"tStartMs":4000,"dDurationMs":3000,"segs":[{"utf8":"บรรทัดสอง"}]}]}
 J
 [ -f plain.mp4 ] || ffmpeg $q -i v720.mp4 -i a.m4a -map 0:v -map 1:a -c copy -shortest plain.mp4
+# six shots, 2 s each but for the last, in 50 pictures a second, and the light copy of it that shows only 25
+if [ ! -f cuts50.mp4 ]; then
+  n=(97 120 61 143 88 91); i=0; in=(); f=""
+  for look in testsrc2 smptehdbars testsrc yuvtestsrc rgbtestsrc "mandelbrot=maxiter=60"; do
+    case $look in *=*) in+=(-f lavfi -i "$look:s=1280x720:r=50");; *) in+=(-f lavfi -i "$look=s=1280x720:r=50");; esac
+    f+="[$i:v]trim=end_frame=${n[$i]},setsar=1,format=yuv420p[v$i];"; i=$((i + 1))
+  done
+  ffmpeg $q "${in[@]}" -filter_complex "$f[v0][v1][v2][v3][v4][v5]concat=n=6:v=1[v]" -map "[v]" -r 50 -c:v libx264 -preset veryfast -crf 16 -g 250 cuts50.mp4
+  ffmpeg $q -i cuts50.mp4 -vf fps=25,scale=256:144 -c:v libx264 -preset veryfast -g 125 cuts25.mp4
+fi

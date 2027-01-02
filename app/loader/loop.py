@@ -1,0 +1,100 @@
+"""A number of bars cut out so that they go round without a seam, exactly as long as the tempo says.
+
+The last hundredth of a second turns into the sound that led up to the first beat, so the end runs into the start the way the song itself did.
+"""
+import re
+import struct
+import subprocess
+from pathlib import Path
+
+LEAD, JOIN = 0.5, 0.010  # seconds taken in front, so a change of speed has settled by the first beat; length of the join
+
+
+def plan(want, section, speed=1.0):
+    """(bars, tempo of the file) of the stretch that was chosen, or None."""
+    bars = int(want.get("loop") or 0)
+    if bars not in (1, 2, 4, 8, 16, 32) or not section:
+        return None
+    bpm = bars * 240 / (section[1] - section[0])
+    if not 20 < bpm < 400:
+        return None
+    if abs(bpm - round(bpm)) < 0.04:
+        bpm = float(round(bpm))
+    out = bpm * speed
+    return bars, float(round(out)) if abs(out - round(out)) < 0.02 else round(out, 2)
+
+
+def around(section, dur):
+    """What has to be read for it: the stretch with a little on both sides."""
+    return [max(0, section[0] - LEAD), min(dur, section[1] + LEAD) if dur else section[1] + LEAD]
+
+
+def late(change):
+    """Stretching sets a beat down some thousandths early or late, by how much it stretches: measured on clicks, for both ways of doing it."""
+    if m := re.match(r"rubberband=pitch=([\d.]+):tempo=([\d.]+)", change[0] if change else ""):
+        return 0.030 * (float(m[2]) / float(m[1]) - 1)
+    m = re.match(r"atempo=([\d.]+)", change[-1] if change else "")
+    return -0.0185 * float(m[1]) ** -0.7 if m else 0
+
+
+def cut(src, a, start, bars, bpm, change, speed, dest):
+    """start: seconds into src where the first beat is. Writes a WAV of exactly that many bars."""
+    import numpy as np
+    from . import engine as E
+    rate, ch = int(a.get("sample_rate") or 48000), int(a.get("channels") or 2)
+    n, k = round(bars * 240 / bpm * rate), int(JOIN * rate)
+    lead = min(LEAD, start)
+    take = (n / rate) * speed + lead + LEAD
+    af = ",".join([*change, f"aresample={rate}"])
+    r = subprocess.run([E.tool("ffmpeg"), "-v", "error", "-nostdin", "-ss", f"{start - lead:.6f}", "-t", f"{take:.6f}", "-i", str(src), "-map", f"0:{a['index']}", "-af", af, "-f", "f32le", "-"],
+                       capture_output=True, stdin=subprocess.DEVNULL, timeout=900, **E.NO_WINDOW)
+    x = np.frombuffer(r.stdout[:len(r.stdout) // (4 * ch) * 4 * ch], "<f4").reshape(-1, ch)
+    if len(x) < rate // 10:
+        raise RuntimeError("ffmpeg: no sound for the loop " + r.stderr.decode("utf-8", "replace")[-300:])
+    at = round((lead / speed + late(change)) * rate)
+    y = np.zeros((n, ch), "f4")
+    got = x[at:at + n]
+    y[:len(got)] = got
+    before = np.zeros((k, ch), "f4")
+    head = x[max(0, at - k):at]
+    before[k - len(head):] = head
+    tail, w = y[-k:].copy(), ((np.arange(k) + 0.5) / k)[:, None]
+    same = float((tail * before).sum() / (np.sqrt((tail ** 2).sum() * (before ** 2).sum()) + 1e-12))  # alike sounds add up, strangers do not
+    y[-k:] = (tail * (1 - w) + before * w) / np.sqrt(np.maximum((1 - w) ** 2 + w ** 2 + 2 * max(0, same) * w * (1 - w), 0.25))
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    data = y.tobytes()
+    with open(dest, "wb") as f:
+        f.write(b"RIFF" + struct.pack("<I", 50 + len(data)) + b"WAVEfmt " + struct.pack("<IHHIIHHH", 18, 3, ch, rate, rate * ch * 4, ch * 4, 32, 0)
+                + b"fact" + struct.pack("<II", 4, n) + b"data" + struct.pack("<I", len(data)) + data)
+    f = dest.stat().st_size - 8
+    with open(dest, "r+b") as g:
+        g.seek(4)
+        g.write(struct.pack("<I", f))
+    return dest
+
+
+def sign(path, bars, bpm, key):
+    """Says inside a WAV that it is a loop, of how many beats and in which key: FL Studio, Cubase, Studio One and ACID stretch it to the project by that."""
+    from .song import parse_key
+    b = bytearray(Path(path).read_bytes())
+    if b[:4] != b"RIFF" or b[8:12] != b"WAVE" or len(b) > 2 ** 31:
+        return
+    at, size, rate, frame, out = 12, 0, 0, 0, bytearray(b[:12])
+    while at + 8 <= len(b):
+        name, n = bytes(b[at:at + 4]), struct.unpack("<I", b[at + 4:at + 8])[0]
+        if name == b"fmt ":
+            rate, frame = struct.unpack("<I", b[at + 12:at + 16])[0], struct.unpack("<H", b[at + 20:at + 22])[0]
+        if name == b"data":
+            size = n
+        if name not in (b"smpl", b"acid"):
+            out += b[at:at + 8 + n + n % 2]
+        at += 8 + n + n % 2
+    if not size or not frame:
+        return
+    k = parse_key(key) if key else None
+    last = size // frame - 1
+    out += b"smpl" + struct.pack("<I15I", 60, 0, 0, round(1e9 / rate), 60 + (k[0] if k else 0), 0, 0, 0, 1, 0, 0, 0, 0, last, 0, 0)
+    out += b"acid" + struct.pack("<IIHHfIHHf", 24, 4 | (2 if k else 0), 60 + (k[0] if k else 0), 0x8000, 0.0, bars * 4, 4, 4, bpm)
+    out[4:8] = struct.pack("<I", len(out) - 8)
+    Path(path).write_bytes(out)

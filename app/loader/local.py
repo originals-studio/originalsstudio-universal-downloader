@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import engine as E
 from . import formats as F
+from . import loop, marks
 from . import song as M
 from .paths import DATA, TMP, tool
 
@@ -421,6 +422,9 @@ def make(req):
     srcs = [Path(s["path"]) for s in req["srcs"]]
     if not all(s.is_file() for s in srcs):
         raise E.UserError("gone", "ไม่พบไฟล์ต้นฉบับ อาจถูกย้ายหรือลบ ใส่ไฟล์ใหม่แล้วลองอีกครั้ง")
+    if spec.get("shots"):
+        from . import shots
+        return shots.make(srcs[0], spec, folder, srcs[0].stem, tmp, cfg, req["srcs"][0], warnings=warnings), warnings
     if shutil.disk_usage(tmp).free < 300 * 1024 * 1024:
         raise E.UserError("disk", "พื้นที่ดิสก์เหลือไม่ถึง 300 MB ลบไฟล์หรือเปลี่ยนโฟลเดอร์ปลายทาง แล้วกดลองใหม่")
     from . import separate as S
@@ -445,7 +449,7 @@ def make(req):
     if spec["format"] == "proxy":
         tail += "_Proxy"  # the name editing programs look for
     sec = clip(req["srcs"][0].get("section"), float(infos[0]["format"].get("duration") or 0)) if len(srcs) == 1 else None
-    if sec and spec["format"] not in ("jpg", "png", "webp"):
+    if sec and spec["format"] not in ("jpg", "png", "webp") and not spec.get("_loop"):
         mark = lambda t: f"{int(t) // 3600:02d}.{int(t) // 60 % 60:02d}.{int(t) % 60:02d}"
         tail += f" [{mark(sec[0])}-{mark(sec[1])}]"
     if (folder / f"{stem}{tail}.{ext}").exists() and spec["format"] in NAME and NAME[spec["format"]].lower() != ext:
@@ -458,10 +462,17 @@ def make(req):
         if fmt["kind"] == "still" and spec["format"] != "gif":
             d["spec"], d["duration"] = [d["spec"][1]] if len(d["spec"]) > 1 else [], 0
         files.append({"path": str(p), **d, **{k: v for k, v in (spec.get("_know") or {}).items() if v}})
+    want = (req["srcs"][0].get("song") or {}) if len(srcs) == 1 and fmt["kind"] == "audio" else {}
+    if want.get("on") and want.get("marks"):
+        made = marks.beside(files, folder, E.clean_name(stem + tail), want["marks"], *spec["_goes"])
+        files += made
+        if not made:
+            warnings.append("ทำมาร์กเกอร์ไม่ได้ เพราะช่วงนี้ไม่มีจังหวะที่จับได้")
     return files, warnings
 
 
-def single(src, info, item, spec, fmt, tmp, gpu, on, warnings):
+def single(src, info, item, spec, fmt, tmp, gpu, on, warnings, exact=0):
+    """exact: how many frames the picture has to have, when a shot is cut out."""
     v, a = E.stream(info, "video"), E.stream(info, "audio")
     if fmt["kind"] == "audio" and not a:
         raise E.UserError("noaudio", "ไฟล์นี้ไม่มีเสียง")
@@ -479,17 +490,24 @@ def single(src, info, item, spec, fmt, tmp, gpu, on, warnings):
     want = item.get("song") or {}
     if fmt["kind"] == "audio" and want.get("on"):
         know = want.get("know") or E.hear(src, M.said(src.stem))
-        if spec["format"] == "orig":
+        round_ = loop.plan(want, item.get("section"))
+        if round_:
+            sec = [float(x) for x in item["section"]]
+            if spec["format"] == "orig":  # the join is new sound
+                spec["format"] = ext = "wav"
+        elif spec["format"] == "orig":
             want = {"name": want.get("name", True)}
         steps, sec, pad, speed, bpm, k = E.song_plan(want, know, sec, dur)
         change = E.stretch(steps, speed, int(a.get("sample_rate") or 48000)) + ([f"adelay={pad * 1000 / speed:.3f}:all=1"] if pad else [])
-        spec["_know"] = {"bpm": bpm, "key": k}
+        spec.update(_know={"bpm": bpm, "key": k}, _goes=(sec[0] if sec else 0, speed, pad), _loop=bool(round_))
         if want.get("name", True):
             said = {} if steps or speed != 1 else M.said(src.stem)
             extra = "".join(f" {x}" for x in [f"{bpm:g} BPM" if bpm and said.get("bpm") != bpm else "", k if k and said.get("key") != k else ""] if x)
+        if round_:
+            extra = f" loop {round_[0]} bars" + extra
     else:
-        speed = 1
-    pre = ["-ss", f"{sec[0]:.3f}", "-t", f"{sec[1] - sec[0]:.3f}"] if sec else []
+        speed, round_ = 1, None
+    pre = ["-ss", f"{sec[0]:.6f}", "-t", f"{sec[1] - sec[0]:.6f}"] if sec else []
     total = (sec[1] - sec[0] if sec else dur) / speed + pad
     goal = spec.get("loud")
 
@@ -505,18 +523,25 @@ def single(src, info, item, spec, fmt, tmp, gpu, on, warnings):
         takes, outs = [(None, src, pre, a)], []
         from . import separate as S
         if parts := S.wanted(spec):
-            made = S.separate(src, a, dur, parts, tmp, lambda p, left: E.emit(ev="progress", pct=round(p, 1), eta=round(left), rate=""), lambda s: E.emit(ev="stage", stage=s), sec, spec.get("best"), warnings)
-            takes, sec = [(S.NAMES[k], p, [], E.stream(E.ffprobe(p), "audio")) for k, p in made.items()], None
+            made = S.separate(src, a, dur, parts, tmp, lambda p, left: E.emit(ev="progress", pct=round(p, 1), eta=round(left), rate=""), lambda s: E.emit(ev="stage", stage=s), loop.around(sec, dur) if round_ else sec, spec.get("best"), warnings)
+            takes, at, sec = [(S.NAMES[k], p, [], E.stream(E.ffprobe(p), "audio")) for k, p in made.items()], sec and sec[0] - (loop.around(sec, dur)[0] if round_ else 0), None
             E.emit(ev="stage", stage="convert")
+        else:
+            at = sec and sec[0]
+        if round_:
+            total = round_[0] * 240 / bpm
+            cuts = [(w, loop.cut(f, x, at, round_[0], bpm, change, speed, tmp / (w or "") / "loop.wav")) for w, f, _, x in takes]
+            takes, sec = [(w, p, [], E.stream(E.ffprobe(p), "audio")) for w, p in cuts], None
+            change.clear()
         for word, file, pre, a in takes:
             all_ = change + even_out(file, pre, a)
-            aspec = {**spec, "depth": spec.get("depth") or (24 if word else natural_depth(a, spec, all_))}
+            aspec = {**spec, "depth": spec.get("depth") or (24 if word or round_ else natural_depth(a, spec, all_))}
             if mb and spec["format"] in ("mp3", "m4a", "opus"):
                 aspec["abit"] = max(32, min(320, int(mb * 8000 * 0.97 / max(1, total)) // 8 * 8))
-            args, also = ["-map", f"0:{a['index']}"], ["-i", src, "-map_metadata", "1"] if word else []  # what the file says about itself stands in the original
+            args, also = ["-map", f"0:{a['index']}"], ["-i", src, "-map_metadata", "1"] if word or round_ else []  # what the file says about itself stands in the original
             pic = cover(info)
             if pic and ext in ("mp3", "m4a", "flac"):
-                args += ["-map", f"{int(bool(word))}:{pic['index']}", "-c:v", "copy", "-disposition:v:0", "attached_pic"]
+                args += ["-map", f"{int(bool(word or round_))}:{pic['index']}", "-c:v", "copy", "-disposition:v:0", "attached_pic"]
             args += sound(F.amode(spec), a, aspec, ext, sec, all_)
             out, tags = tmp / (word or "") / f"out.{ext}", meta(spec, item)
             out.parent.mkdir(exist_ok=True)
@@ -529,6 +554,8 @@ def single(src, info, item, spec, fmt, tmp, gpu, on, warnings):
                     E.song_tags(out, *(spec["_know"][k] for k in ("bpm", "key")))
                 except Exception as e:
                     sys.stderr.write(f"song tags: {e!r}\n")
+            if round_ and ext == "wav":
+                loop.sign(out, round_[0], bpm, k)
             outs.append((out, word))
         return outs, ext, extra
     change += even_out(src, pre, a)
@@ -583,7 +610,11 @@ def single(src, info, item, spec, fmt, tmp, gpu, on, warnings):
         if is_hdr(v) and not keep_hdr:
             color = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
         pics = None
-        tail = [*(["-vf", ",".join(filters)] if filters else []), *(["-fps_mode", "cfr", "-r", rate] if rate else []), *color, *(["-tag:v", "hvc1"] if mode == "hevc" else [])]
+        if exact:  # the section begins half a frame early: each frame then lies within its own place, and the sound waits for the first
+            early = sec and sec[0] > 0
+            filters = [f"fps={frame_rate(v) or 25}:start_time=0:round={'down' if early else 'near'}", *filters]
+            change += [f"atrim=start={0.5 / fps:.6f}", "asetpts=PTS-STARTPTS"] if early else []
+        tail = [*(["-vf", ",".join(filters)] if filters else []), *(["-fps_mode", "cfr", "-r", rate] if rate else []), *(["-frames:v", str(exact)] if exact and not slower else []), *color, *(["-tag:v", "hvc1"] if mode == "hevc" else [])]
     aspec = {**spec, "abit": spec.get("abit") or (160 if small else 0), "depth": spec.get("depth") or (natural_depth(a, spec, change) if a else 24)}
     snd = sound(("copy" if copy and spec["format"] == "mkv" else F_amode(spec, fmt)), a, aspec, ext, sec, change) if a else []
     tags = meta(spec, item)

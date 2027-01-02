@@ -614,3 +614,70 @@ def test_heights_without_codecs(env, tmp_path):
 
 def test_says_why_there_is_nothing(env):
     assert call("probe", "https://fake.test/asks")[-1]["code"] == "bot"
+
+
+# ---------------------------------------------------------------- loops, markers and shots of a link
+
+def heard(url="https://fake.test/beat"):
+    v = call("probe", url)[-1]["value"]
+    return call("song", "", src=v["_src"], told=v["told"])[-1]["value"]
+
+
+@pytest.mark.parametrize("fmt,more,bpm,key", [("wav", {}, 128, "F#m"), ("orig", {}, 128, "F#m"), ("flac", {"shift": 2, "speed": 0.75}, 96, "G#m")])
+def test_loop_of_a_link(env, tmp_path, fmt, more, bpm, key):
+    k = heard()
+    ones = [t for t, p in zip(k["beats"], k["place"]) if p == 1]
+    at = {"to": "resolve", "fps": "24", "at": [[t, p] for t, p in zip(k["beats"], k["place"])]}
+    f = get(tmp_path, "https://fake.test/beat", format=fmt, section=[ones[2], ones[2] + 8 * 240 / 128], song={"on": True, "loop": 8, "know": k, "marks": at, **more})
+    assert Path(f[0]["path"]).stem.endswith(f"loop 8 bars {bpm} BPM {key}") and Path(f[0]["path"]).suffix == (".flac" if fmt == "flac" else ".wav")
+    assert abs(f[0]["duration"] - 8 * 240 / bpm) < 1e-4
+    assert f[0]["bpm"] == bpm and f[0]["key"] == key
+    edl = Path(f[1]["path"]).read_text("utf-8")
+    assert f[1]["path"].endswith(".edl") and edl.count("|M:") == 32 and "01:00:00:00" in edl
+    assert first_hit(f[0]["path"]) < 0.03
+
+
+def test_loop_of_the_music_alone(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("OL_NET", "0.5")
+    k = heard()
+    one = [t for t, p in zip(k["beats"], k["place"]) if p == 1][4]
+    f = get(tmp_path, "https://fake.test/beat", format="wav", stem="both", section=[one, one + 4 * 240 / 128], song={"on": True, "loop": 4, "know": k})
+    assert [Path(x["path"]).name for x in f] == [f"[FREE] Lo-fi Type Beat 'ฝนตก' ({n}) loop 4 bars 128 BPM F#m.wav" for n in ("Instrumental", "Vocals")]
+    assert all(abs(x["duration"] - 7.5) < 1e-4 for x in f)
+
+
+def test_markers_beside_a_whole_song(env, tmp_path):
+    k = heard()
+    f = get(tmp_path, "https://fake.test/beat", format="mp3", song={"on": True, "know": k, "marks": {"to": "premiere", "fps": "25", "at": [[t, p, "F#m"] for t, p in zip(k["beats"], k["place"]) if p == 1]}})
+    x = Path(f[1]["path"]).read_text("utf-8")
+    assert x.startswith("<?xml") and x.count("<marker>") == sum(p == 1 for p in k["place"]) and Path(f[0]["path"]).name.split(" ")[0] in x.replace("%5B", "[").replace("%5D", "]")
+
+
+CUTS = [97, 217, 278, 421, 509, 600]
+
+
+def test_shots_are_seen_before_download(env, tmp_path):
+    v = call("probe", "https://fake.test/cuts")[-1]["value"]
+    assert v["_look"]["url"].endswith("cuts25.mp4")
+    assert call("probe", "https://fake.test/cuts-same")[-1]["value"]["_look"]["url"].endswith("cuts50.mp4")
+    m = call("shots", "", src=v["_look"], dest=str(tmp_path / "x.shots.jpg"))[-1]["value"]
+    got = [f for f, s, _ in m["cuts"] if s >= 0.5]
+    assert m["fps"] == "25/1" and len(got) == 5 and all(abs(a * 2 - b) <= 2 for a, b in zip(got, CUTS))
+    assert (tmp_path / "x.shots.jpg").exists() and m["sheet"]["count"] == len(m["cuts"]) + 1
+
+
+def long_is(p):
+    return int(subprocess.check_output(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", p]).split(b",")[0])
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_shots_of_a_link(env, tmp_path, auto):
+    """Chosen in the light copy, cut on the very frame of the best one."""
+    edges = [0, *(round(x / 2) for x in CUTS)]
+    shots = {"auto": True} if auto else {"cut": [[a, b] for a, b in zip(edges, edges[1:])], "fps": "25/1"}
+    f = get(tmp_path, "https://fake.test/cuts", format="mp4", shots={**shots, "out": ["clips", "board", "list"]})
+    clips = [x["path"] for x in f if " ช็อต/" in x["path"].replace("\\", "/")]
+    assert [long_is(p) for p in clips] == [b - a for a, b in zip([0, *CUTS], CUTS)]
+    names = [Path(x["path"]).name for x in f]
+    assert names[:3] == ["คลิป cuts.mp4", "คลิป cuts ช็อต Premiere + DaVinci.xml", "คลิป cuts moodboard.jpg"]
+    assert "%E0%B8%84%E0%B8%A5%E0%B8%B4%E0%B8%9B%20cuts.mp4" in Path(f[1]["path"]).read_text("utf-8")

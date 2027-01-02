@@ -194,7 +194,7 @@ class Manager:
                 folder = Path(d["folder"]) if s["beside"] else Path(s["outdir"]) / clean_name(s["project"], 100) if s["project"] else Path(s["outdir"])
                 made.append({"id": uuid.uuid4().hex[:12], "url": d["url"], "title": d["title"] + (f" และอีก {len(part) - 1} ไฟล์" if join else ""), "channel": "", "thumb": d["thumb"], "duration": d["duration"], "index": None,
                              "srcs": [{"path": x["path"], **{k: x[k] for k in ("section", "at", "tags", "song") if x.get(k)}} for x in part], "spec": {**spec, **({"section": part[0]["section"]} if part[0].get("section") and not join else {})},
-                             "heavy": fmt["kind"] == "video", "project": "" if s["beside"] else s["project"], "folder": str(folder), "status": "queued", "stage": "", "pct": 0, "apple": None, "speed": 0, "eta": 0, "tries": 0,
+                             "heavy": fmt["kind"] == "video" or bool(spec.get("shots")), "project": "" if s["beside"] else s["project"], "folder": str(folder), "status": "queued", "stage": "", "pct": 0, "apple": None, "speed": 0, "eta": 0, "tries": 0,
                              "files": [], "warnings": [], "error": None, "created": time.time()})
             self.jobs += made
             self.save()

@@ -1,5 +1,6 @@
 """Local web server behind the window. Listens on this computer only, and every call needs the session token."""
 import csv
+import hashlib
 import json
 import mimetypes
 import os
@@ -15,7 +16,8 @@ from pathlib import Path
 from socketserver import TCPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, frame, local, osutil, separate
+from . import __version__, frame, local, marks, osutil, separate, shots
+from .engine import clean_name
 from .jobs import Bus, Manager, Pool, talk
 from .login import ASKS, Login, site
 from .osutil import kill_tree
@@ -48,6 +50,8 @@ class App:
         self.jobs.asked = self.login.needed
         self.window, self.luts, self._framed = None, set(), None
         self.hearing, self.cache, self.waves, self.sounds, self.songs, self.pics, self.tints, self.gate = {}, {}, {}, {}, {}, set(), {}, threading.Semaphore(4)
+        self.shown = set()  # files made without a job
+        self.views, self.cuts, self.seeing = {}, {}, {}  # of clips: their lightest stream, the shots found, the search going on
         self.last_seen = time.time()
         self._tidy()
         self.pool.warm()
@@ -67,11 +71,13 @@ class App:
     def api_oops(self, what=""):
         osutil.jot(f"[page] {str(what)[:900]}")
 
-    def _ask(self, req, limit, light=False, on=None):
-        """One question to a fresh worker. on() gets every line of the answer as it comes."""
+    def _ask(self, req, limit, light=False, on=None, hold=None):
+        """One question to a fresh worker. on() gets every line of the answer as it comes, hold() the worker itself."""
         with self.gate:
             with self.updater.lock:
                 p = self.pool.spawn("--light") if light else self.pool.take()
+            if hold:
+                hold(p)
             timer = threading.Timer(limit, kill_tree, [p])
             timer.start()
             out = None
@@ -147,13 +153,15 @@ class App:
     def api_convert(self, items, spec, join=False):
         if spec.get("format") not in local.FORMATS:
             raise ValueError("format")
+        if spec.get("shots"):
+            shots.check(spec["shots"])
         lut = spec.get("lut")
         if lut and lut not in self.luts:
             raise ValueError("lut")
         todo = [{**{k: x.get(k) for k in ("section", "at", "tags", "song")}, "path": self.files[x["id"]][0], "info": self.files[x["id"]][1]} for x in items]
         for x in todo:  # the list shows the picture long after the file has left the page
             self.media(x["info"]["id"], "thumb.jpg")
-        self.settings.update({"convLast": {k: v for k, v in spec.items() if k not in ("lut", "lutName", "stem")}})
+        self.settings.update({"convLast": {k: v for k, v in spec.items() if k not in ("lut", "lutName", "stem", "shots")}})
         return {"added": [j["id"] for j in self.jobs.convert(todo, spec, bool(join))]}
 
     def media(self, id, what):
@@ -162,8 +170,8 @@ class App:
             return None
         if what == "file":
             return Path(self.files[id][0]) if id in self.files else None
-        if what == "sheet.jpg":
-            return local.THUMBS / f"{id}.sheet.jpg"
+        if what in ("sheet.jpg", "shots.jpg"):
+            return local.THUMBS / f"{id}.{what}"
         p = local.THUMBS / f"{id}.jpg"
         if what == "thumb.jpg":
             if not p.exists() and id in self.files:
@@ -214,6 +222,47 @@ class App:
                 self.songs[url] = out["value"]
         return self.songs.get(url) or {"none": True}
 
+    def api_shots(self, url, stop=False):
+        """Where the shots of a clip begin, with one small picture of each."""
+        p = self.seeing.get(url)
+        if stop:
+            if p and p is not True:
+                kill_tree(p)
+            return
+        if url in self.cuts:
+            return self.cuts[url]
+        file, src = self.files.get(url[5:]) if url.startswith("file:") else None, self.views.get(url)
+        if not file and not src:
+            return {"none": True}
+        if p:
+            return {"busy": True}
+        self.seeing[url] = True
+        name = hashlib.sha256(url.encode()).hexdigest()[:16]
+        local.THUMBS.mkdir(parents=True, exist_ok=True)
+        what = {"path": file[0]} if file else {"src": src}
+        try:
+            out = self._ask({"do": "shots", "dest": str(local.THUMBS / f"{name}.shots.jpg"), **what}, 1800, light=bool(file),
+                            on=lambda m: m["ev"] == "progress" and self.bus.send("looking", {"url": url, "pct": m["pct"]}), hold=lambda p: self.seeing.update({url: p}))
+        finally:
+            self.seeing.pop(url, None)
+        if not out or out["ev"] != "result":
+            return {"error": out if out and out["ev"] == "error" else {"code": "stopped", "msg": "หาช็อตไม่สำเร็จ ลองอีกครั้ง"}}
+        self.cuts[url] = {**out["value"], "pics": f"/media/{name}/shots.jpg" if out["value"]["sheet"] else None}
+        return self.cuts[url]
+
+    def api_marks(self, url, title, want, duration=0):
+        """Only the markers of a song, without downloading or making anything else. A file of this computer comes along in the sequence."""
+        want, s = marks.check(want), self.settings
+        if not want:
+            raise ValueError("marks")
+        file = self.files.get(url[5:]) if url.startswith("file:") else None
+        folder = Path(file[1]["folder"]) if file and s["beside"] else Path(s["outdir"]) / clean_name(s["project"], 100) if s["project"] else Path(s["outdir"])
+        song = marks.about(file[0]) if file else None
+        total = song["dur"] if song else float(duration) or max(m[0] for m in want["at"]) + 1
+        made = marks.write(folder, clean_name(title), want, marks.beats(want, 0, 1, 0, total), total, [song] if song else [])
+        self.shown.update(f["path"] for f in made)
+        return {"files": made}
+
     def api_tint(self, url):
         """Colours of a cover this app has shown; never an address of the page's own choosing."""
         url = str(url)
@@ -255,6 +304,10 @@ class App:
                     self.infos.pop(k, None)
                 for u in {url, out["value"]["url"]}:
                     self.infos[u, who, self.settings["cookies"]] = (now, info)
+            look = out["value"].pop("_look", None)
+            if look:
+                self.views[out["value"]["url"]] = look
+                out["value"]["look"] = True
             src = out["value"].pop("_src", None)  # holds the site's own headers, so it stays here
             if src:
                 self.sounds[out["value"]["url"]] = (src, out["value"]["told"])
@@ -268,7 +321,9 @@ class App:
         return {"error": out or {"code": "network", "msg": "ใช้เวลานานเกินไป เช็กอินเทอร์เน็ตแล้วลองใหม่"}}
 
     def api_add(self, items, spec):
-        self.settings.update({"last": {k: v for k, v in spec.items() if k not in ("section", "tags", "vid", "aid", "song", "stem")}})
+        if spec.get("shots"):
+            shots.check(spec["shots"])
+        self.settings.update({"last": {k: v for k, v in spec.items() if k not in ("section", "tags", "vid", "aid", "song", "stem", "shots")}})
         return {"added": [j["id"] for j in self.jobs.add(items, spec)]}
 
     def api_job(self, id, do):
@@ -341,7 +396,7 @@ class App:
     def _own(self, path):
         """Only files this app made may be opened from the page."""
         known = {f["path"] for j in self.jobs.jobs for f in j["files"]} | {j["folder"] for j in self.jobs.jobs}
-        return path in known
+        return path in known or path in self.shown
 
     def api_open(self, path):
         if self._own(path) and os.path.exists(path):
@@ -366,7 +421,6 @@ class App:
     def api_reveal(self, path=None):
         if not path:
             s = self.settings
-            from .engine import clean_name
             d = Path(s["outdir"]) / clean_name(s["project"], 100) if s["project"] else Path(s["outdir"])
             d.mkdir(parents=True, exist_ok=True)
             osutil.open_path(str(d))

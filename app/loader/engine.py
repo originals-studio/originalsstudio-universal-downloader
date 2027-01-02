@@ -23,6 +23,7 @@ from pathlib import Path
 from . import apple as A
 from . import formats as F
 from . import login as L
+from . import loop, marks
 from . import song as M
 from .paths import BACKUP_ENGINE, CACHE, DATA, WIN, tool
 
@@ -372,7 +373,7 @@ def probe(ytdlp, req):
         info = opened(y, req["url"], req.get("apple"))
         apple = info.get("_apple")
         info = {**y.sanitize_info(info), "_apple": apple}
-        src = None if info.get("_type") in ("playlist", "multi_video") else wave_source(y, info)
+        src, look = (None, None) if info.get("_type") in ("playlist", "multi_video") else (wave_source(y, info), look_source(y, info))
     if info.get("_type") in ("playlist", "multi_video"):
         items = []
         for e in info.get("entries") or []:
@@ -398,6 +399,8 @@ def probe(ytdlp, req):
         raise UserError(*((code, msg) if code != "unknown" else ("engine", ERRORS[-1][2])))
     if src:
         r["_src"] = src
+    if look:
+        r["_look"] = look
     return r
 
 
@@ -421,6 +424,21 @@ def wave_source(y, info):
     f = min((f for f in fs if (f.get("language_preference") or -1) == main), key=lambda f: (F.has_v(f), f.get("tbr") or f.get("abr") or 9e9))
     size = f.get("filesize") or f.get("filesize_approx") or (f.get("tbr") or f.get("abr") or 0) * 125 * dur
     return {"url": f["url"], "duration": dur, "headers": headers_for(y, f), "from": f.get("available_at") or 0} if size <= 45e6 else None
+
+
+def look_source(y, info):
+    """The lightest stream whose pictures come as often as in the best one: enough to see where a shot ends. None when that would be a real download."""
+    dur = info.get("duration") or 0
+    fs = [f for f in F.usable(info.get("formats") or []) if F.has_v(f) and F.direct(f)]
+    if not fs or not 1 < dur <= 10800:
+        return None
+    size = lambda f: f.get("filesize") or f.get("filesize_approx") or (f.get("tbr") or f.get("vbr") or 9e9) * 125 * dur
+    fps = max(fs, key=F.tier).get("fps") or 0
+    same = [f for f in fs if abs((f.get("fps") or 0) - fps) < 1]
+    f = min(same, key=size)
+    if size(f) > 60e6:
+        f = min(fs, key=size)
+    return {"url": f["url"], "duration": dur, "headers": headers_for(y, f), "from": f.get("available_at") or 0, "most": 150e6} if size(f) <= 120e6 else None
 
 
 def shape(path, dur):
@@ -462,21 +480,39 @@ def until(*fs):
     time.sleep(max(0, min(60, max(f.get("available_at") or 0 for f in fs) - time.time())))
 
 
-def fetch(ytdlp, src, dest):
+def fetch(ytdlp, src, dest, on=lambda p: None):
     """The light stream in pieces: sites slow down one long request."""
     from yt_dlp.networking import Request
-    step, at, total = 2_000_000, 0, None
+    step, at, total, most = 2_000_000, 0, None, int(src.get("most") or 45_000_000)
     until({"available_at": src.get("from")})
     with ytdlp.YoutubeDL({"logger": Log(), "quiet": True, "socket_timeout": 20}) as y, open(dest, "wb") as f:
         while total is None or at < total:
             r = y.urlopen(Request(src["url"], headers={**src["headers"], "Range": f"bytes={at}-{at + step - 1}"}))
-            data = r.read(45_000_000)
+            data = r.read(most)
             f.write(data)
             at += len(data)
             m = re.search(r"/(\d+)$", r.headers.get("Content-Range") or "")
             total = int(m[1]) if m and r.status == 206 else at
-            if not data or at > 45_000_000:
+            on(at / max(1, total) * 100)
+            if not data or at > most:
                 break
+
+
+def look_through(ytdlp, req):
+    """Where the shots of a clip begin: a file of this computer, or the light stream of a link."""
+    from . import shots
+    last = [0]
+
+    def on(p):
+        if time.time() - last[0] > 0.2:
+            last[0] = time.time()
+            emit(ev="progress", pct=round(p, 1))
+    if req.get("path"):
+        return shots.find(req["path"], req["dest"], on)
+    with tempfile.TemporaryDirectory(prefix="ud-") as d:
+        p = Path(d) / "picture"
+        fetch(ytdlp, req["src"], p, lambda x: on(x * 0.4))
+        return shots.find(p, req["dest"], lambda x: on(40 + x * 0.6))
 
 
 def hear(path, told):
@@ -502,6 +538,9 @@ def song_plan(want, know, section, dur):
     if abs(speed - 1) < 0.0005:
         speed = 1.0
     bpm, k, pad = know.get("bpm"), know.get("key"), 0
+    round_ = loop.plan(want, section, speed)
+    if round_:
+        return steps, section, 0, speed, round_[1], M.shift_key(k, steps) if k else None
     if want.get("align") and know.get("steady") and bpm:
         beat, first = 60 / bpm, know.get("first") or 0
         base = max(section[0] if section else 0, know.get("start") or 0) + 0.03
@@ -1298,7 +1337,11 @@ def meet(coming, make, out, dur, state):
 
 
 def download(ytdlp, req):
-    spec, cfg = req["spec"], req["cfg"]
+    spec, cfg, asked = req["spec"], req["cfg"], None
+    if spec.get("shots"):  # the best there is comes in whole, and the shots are cut from that
+        from . import shots
+        shots.check(spec["shots"])
+        asked, spec = spec, {"format": "mkv", **{k: spec[k] for k in ("quality", "hdr", "vid", "aid", "fps") if spec.get(k)}}
     fmt = F.FORMATS[spec["format"]]
     folder, tmp = Path(req["folder"]), Path(req["tmp"])
     tmp.mkdir(parents=True, exist_ok=True)
@@ -1425,6 +1468,8 @@ def download(ytdlp, req):
         out = tmp / f"out.{ext}"
 
         on_pct = pace()
+        if asked:  # the way from here is the first half
+            whole_way, on_pct = on_pct, lambda p, s="": whole_way(p / 2, s)
 
         # A short section of a long video: encode straight from the stream instead of fetching hours of footage.
         done = False
@@ -1483,6 +1528,7 @@ def download(ytdlp, req):
                 ext, out = "wav", tmp / "out.wav"
             first = stem if not section else stem[:-len(f" [{mmss(section[0])}-{mmss(section[1])}]")]
             want, know, change = spec.get("song") or {}, {}, None
+            goes = (0, 1, 0)  # where the file begins in the song, how fast it runs, silence in front
             if fmt["kind"] == "audio" and want.get("on", M.is_beat(info.get("title"))):
                 know = want.get("know") or {}
                 if not know:
@@ -1492,10 +1538,18 @@ def download(ytdlp, req):
                     except Exception as e:
                         sys.stderr.write(f"song: {e!r}\n")
                         warnings.append("หา BPM และคีย์ไม่ได้")
-                if spec["format"] == "orig" or split:  # kept as it came
-                    want = {"name": want.get("name", True)}
-                cut = "" if not section else stem[-len(f" [{mmss(section[0])}-{mmss(section[1])}]"):]
+                round_ = loop.plan(want, spec.get("section")) if want.get("loop") else None
+                if round_:
+                    first, section = stem if not section else first, [float(x) for x in spec["section"]]
+                    if spec["format"] == "orig":  # the join is new sound
+                        ext, out, spec = "wav", tmp / "out.wav", {**spec, "format": "wav"}
+                elif spec["format"] == "orig" or split:  # kept as it came
+                    want = {"name": want.get("name", True), "marks": want.get("marks")}
+                cut = stem[len(first):]
+                if round_:
+                    stem, cut = f"{first} loop {round_[0]} bars", ""
                 steps, section, pad, speed, bpm, k = song_plan(want, know, section, dur)
+                goes = (section[0] if section else 0, speed, pad)
                 change = (steps, speed, pad) if steps or speed != 1 or pad else None
                 know = {"bpm": bpm, "key": k}
                 if want.get("name", True):
@@ -1504,10 +1558,15 @@ def download(ytdlp, req):
                     base = stem[:len(stem) - len(cut)] if cut else stem
                     stem = " ".join(x for x in [base, *extra] if x) + cut
             takes = [(None, srcs, section)]
+            round_ = loop.plan(want, section) and want.get("on", True)
             if apart:
                 made = S.separate(srcs[-1], stream(ffprobe(srcs[-1]), "audio"), dur, apart, tmp, lambda p, left: emit(ev="progress", pct=round(p, 1), eta=round(left), rate="", speed=0),
-                                  lambda s: emit(ev="stage", stage=s), section, spec.get("best"), warnings)
+                                  lambda s: emit(ev="stage", stage=s), loop.around(section, dur) if round_ else section, spec.get("best"), warnings)
                 takes = [(S.NAMES[k], [str(p)], None) for k, p in made.items()]
+            if round_:
+                at = section[0] - (loop.around(section, dur)[0] if apart else 0)
+                takes = [(w, [str(loop.cut(x[-1], a := stream(ffprobe(x[-1]), "audio"), at, int(want["loop"]), know["bpm"], stretch(*(change or (0, 1))[:2], int(a.get("sample_rate") or 48000)), goes[1], tmp / (w or "") / "loop.wav"))], None) for w, x, _ in takes]
+                change, chapters, dur = None, [], int(want["loop"]) * 240 / know["bpm"]
             emit(ev="stage", stage="convert")
             cover = cover.result() if cover else None
         whole, title = stem, meta["title"]
@@ -1547,15 +1606,32 @@ def download(ytdlp, req):
                         song_tags(out, know.get("bpm"), know.get("key"))
                     except Exception as e:
                         sys.stderr.write(f"song tags: {e!r}\n")
+                if fmt["kind"] == "audio" and round_ and ext == "wav":
+                    loop.sign(out, int(want["loop"]), know["bpm"], know.get("key"))
             if word and not split:
                 finish(out, ext=ext)
                 files[-1].update({k: v for k, v in know.items() if v})
+        if asked:
+            kept = None
+            if "list" in asked["shots"]["out"]:  # the list points at the clip, so the clip stays
+                kind = asked["format"] if F.FORMATS[asked["format"]]["kind"] == "video" else "mp4"
+                ext, keep = F.FORMATS[kind]["ext"], tmp / f"keep.{F.FORMATS[kind]['ext']}"
+                convert([str(out)], {**asked, "format": kind}, keep, duration=dur, gpu=gpu, on_pct=lambda p, s="": whole_way(50 + p / 2, s), meta=meta, chapters=chapters, warn=warnings)
+                finish(keep, ext=ext)
+                kept = files[0]["path"]
+            made = shots.make(out, asked, folder, stem, tmp, cfg, {"tags": {k: meta.get(k) for k in ("title", "artist")}}, kept, warnings)
+            return [*files, *made], warnings
         emit(ev="stage", stage="finish")
         if not split and not files:
             finish(out, ext=ext)
             if not done:
                 files[0].update({k: v for k, v in know.items() if v})
         stem = whole
+        if fmt["kind"] == "audio" and not split and want.get("marks"):
+            made = marks.beside(files, folder, stem, want["marks"], *goes)
+            files += made
+            if not made:
+                warnings.append("ทำมาร์กเกอร์ไม่ได้ เพราะช่วงนี้ไม่มีจังหวะที่จับได้")
         if langs and not write_subs(langs):
             warnings.append("ไม่มีซับภาษาที่เลือก")
         if spec.get("cover"):
@@ -1603,6 +1679,8 @@ def main():
             emit(ev="result", value=song(ytdlp, req))
         elif req["do"] == "hear":
             emit(ev="result", value=hear(req["path"], req.get("told") or {}))
+        elif req["do"] == "shots":
+            emit(ev="result", value=look_through(ytdlp, req))
         elif req["do"] == "make":
             from . import local
             files, warnings = local.make(req)
@@ -1614,7 +1692,7 @@ def main():
             emit(ev="result", value={"files": files, "warnings": warnings})
     except Exception as e:
         traceback.print_exc()
-        code, msg = explain(e, LOCAL_ERRORS if req["do"] == "make" else ERRORS)
+        code, msg = explain(e, LOCAL_ERRORS if req["do"] == "make" or req["do"] == "shots" and req.get("path") else ERRORS)
         emit(ev="error", code=code, msg=msg, detail=re.sub(r"\s+", " ", str(e))[:600])
 
 

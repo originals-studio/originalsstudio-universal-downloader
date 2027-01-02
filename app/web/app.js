@@ -18,6 +18,7 @@ const ICON = {
   check: '<path d="M5.500 12.500l4.300 4.300 8.700-9.500" stroke-width="2.400"/>', dots: '<path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.600"/>', find: '<circle cx="11" cy="11" r="6"/><path d="M15.500 15.500L20 20"/>',
   video: '<rect x="3.500" y="5.500" width="17" height="13" rx="2"/><path d="M10.300 9.300v5.400l4.500-2.700z" fill="currentColor"/>', audio: '<path d="M9 17.500V6.500l10-2v11"/><circle cx="6.500" cy="17.500" r="2.500"/><circle cx="16.500" cy="15.500" r="2.500"/>',
   still: '<rect x="3.500" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.600"/><path d="M4 17l5-4 3.500 2.800L16 12.500l4.500 4"/>', plus: '<path d="M12 5.500v13M5.500 12h13"/>', up: '<path d="M6.500 14.500L12 9l5.500 5.500"/>', low: '<path d="M6.500 9.500L12 15l5.500-5.500"/>',
+  board: '<rect x="3.500" y="4" width="10" height="9" rx="1.800"/><rect x="16.500" y="4" width="4" height="9" rx="1.500"/><rect x="3.500" y="16" width="5" height="4" rx="1.400"/><rect x="11.500" y="16" width="9" height="4" rx="1.400"/>',
   extra: '<rect x="3.500" y="5.500" width="17" height="13" rx="2"/><path d="M7 11.500h4M14 11.500h3M7 15h7"/>',
 };
 const icon = (n) => { const i = document.createElement("i"); i.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`; return i; };
@@ -156,10 +157,10 @@ let fine = false, allFormats = false, query = "", lastClip = "", playing = false
 let held = null, reading = 0;                     // of several files: the one opened to be trimmed; files being read
 /** Two desks, one for links and one for files, each left as it was when the other is used. Everything above belongs to the desk in front. */
 let here = "clip";
-const desks = { conv: { tray: [], trayTitle: "", trim: null, tags: {}, found: null, song: {}, spec: { format: "mp4" }, perKind: { video: "mp4", audio: "mp3", still: "jpg" }, fine: false, allFormats: false, playing: false, held: null } };
+const desks = { conv: { tray: [], trayTitle: "", trim: null, tags: {}, found: null, song: {}, shot: freshShot(), spec: { format: "mp4" }, perKind: { video: "mp4", audio: "mp3", still: "jpg" }, fine: false, allFormats: false, playing: false, held: null } };
 function desk(to) {
-  if (to === here) return; desks[here] = { tray, trayTitle, trim, tags, found, song, spec, perKind, fine, allFormats, playing, held }; here = to;
-  ({ tray, trayTitle, trim, tags, found, song, spec, perKind, fine, allFormats, playing, held } = desks[to]); now = null;
+  if (to === here) return; desks[here] = { tray, trayTitle, trim, tags, found, song, shot, spec, perKind, fine, allFormats, playing, held }; here = to;
+  ({ tray, trayTitle, trim, tags, found, song, shot, spec, perKind, fine, allFormats, playing, held } = desks[to]); now = null;
 }
 /** Go to one of the three places. */
 function turn(to) { if (to !== "list") { if (to !== here) { hush(); playing = false; } desk(to); } else { playing = false; now = null; } page = to; }
@@ -392,7 +393,7 @@ function heardLogin(L) {
   if (stuck.length) drawStage();
   later();
 }
-function clearTray(quiet) { found = null; held = null; tray = []; trim = null; cued = null; song = {}; hush(); playing = false; $("links").value = ""; if (!quiet) show(); }
+function clearTray(quiet) { stopShots(); found = null; held = null; tray = []; trim = null; cued = null; song = {}; shot = freshShot(); hush(); playing = false; $("links").value = ""; if (!quiet) show(); }
 const doneBefore = (d) => S.jobs.find((j) => j.status === "done" && (j.url === d.url || (d.id && j.url.includes(d.id) && d.id.length > 7)));
 
 /** The largest still there is. A missing YouTube still arrives as a tiny grey picture, so size is checked too. */
@@ -409,9 +410,9 @@ function drawOne(el, d) {
     !playing && yt && h("button.play", { "aria-label": "เล่นตัวอย่าง", title: "เล่น (Space)", onclick: playOrPause }, icon("play")),
     !playing && d.duration > 0 && h("span.at.time", { id: "at" }, clock(d.duration)));
   box.id = "screen"; if (d.beat || song.on) findSong(d);
-  const help = songOpen(d); el.classList.toggle("music", help); if (!help) hush();
-  el.replaceChildren(...(help ? [h("div.pair", {}, h("div.left", {}, h("div.viewer", {}, box), heading(d)), h("section.song", { id: "song", "aria-label": "ช่วยทำเพลง" }))] : [h("div.viewer", {}, box), heading(d)]), d.duration > 0 && (d.local || spec.format !== "jpg") ? trimmer(d) : "");
-  el.classList.toggle("sound", !!d.local && !d.thumb && !help); if (help) drawSong(); if (d.local && playing) $("player")?.play()?.catch(() => {});
+  const help = songOpen(d), cutting = !help && shotsOpen(d); el.classList.toggle("music", help); el.classList.toggle("cutting", cutting); if (!help) hush();
+  el.replaceChildren(...(help || cutting ? [h("div.pair", {}, h("div.left", {}, h("div.viewer", {}, box), heading(d)), help ? h("section.song", { id: "song", "aria-label": "ช่วยทำเพลง" }) : h("section.shotbox", { id: "shots", "aria-label": "แบ่งเป็นช็อต" })), help && h("div.lane", { id: "lane", "data-own": "1", hidden: true })].filter(Boolean) : [h("div.viewer", {}, box), heading(d)]), d.duration > 0 && (d.local || spec.format !== "jpg") ? trimmer(d) : "");
+  el.classList.toggle("sound", !!d.local && !d.thumb && !help && !cutting); if (help) drawSong(); if (cutting) drawShots(); if (d.local && playing) $("player")?.play()?.catch(() => {});
   if ($("film")) film(d);
   placeTrim();
 }
@@ -426,7 +427,7 @@ function sheet(url, then) {
   return s.ok && s.img;
 }
 function paintFrame(c, b, t, x, y, w, hh, then) {
-  const per = b.cols * b.rows, i = Math.min(b.count - 1, Math.max(0, Math.floor(t * b.fps))), im = sheet(b.urls[Math.min(b.urls.length - 1, Math.floor(i / per))], then); if (!im) return false;
+  const per = b.cols * b.rows, i = Math.min(b.count - 1, Math.max(0, b.from ? b.from.findLastIndex((x) => t >= x - 0.01) : Math.floor(t * b.fps))), im = sheet(b.urls[Math.min(b.urls.length - 1, Math.floor(i / per))], then); if (!im) return false;
   const k = i % per, r = w / hh, sw = Math.min(b.w, b.h * r), sh = sw / r;
   c.drawImage(im, (k % b.cols) * b.w + (b.w - sw) / 2, Math.floor(k / b.cols) * b.h + (b.h - sh) / 2, sw, sh, x, y, w, hh); return true;
 }
@@ -506,13 +507,13 @@ function holdFace() {
   const from = turned, t0 = performance.now(), step = (t) => { const x = Math.min(1, Math.max(0, t - t0) / 170); turned = from + (to - from) * (1 - (1 - x) ** 3); shape(turned); if (x < 1) turning = requestAnimationFrame(step); }; shape(from); turning = requestAnimationFrame(step);
 }
 const showLive = () => { document.querySelectorAll(".points .live").forEach((b) => (b.hidden = false)); if ($("thint")) $("thint").hidden = true; };
-function rest(on) { resting = on; holdFace(); }
+function rest(on) { resting = on; holdFace(); laneRun(); }
 /** The flag on the strip stands at t; null takes it away. */
 function flag(t) { const d = single(), el = $("head"); if (!d || !el) return; el.classList.toggle("on", t != null); if (t != null) el.style.left = Math.min(100, (t / d.duration) * 100) + "%"; }
 /** The play has come to t. It ends where the chosen part ends, ready to be played again. */
 function heardAt(t) {
-  const v = $("player"), was = before; before = t; if (cued != null && Math.abs(t - cued) < 1.5) cued = null; flag(cued ?? t);
-  if (trim && !resting && was < trim[1] && t >= trim[1] && t - was < 1.5) { v.nodeName === "VIDEO" ? v.pause() : tube("pauseVideo"); rest(true); goTo(trim[0]); }
+  const v = $("player"), was = before; before = t; if (cued != null && Math.abs(t - cued) < 1.5) cued = null; flag(cued ?? t); laneHeard(t); shotHeard(t);
+  if (trim && !resting && was < trim[1] && t >= trim[1] && t - was < 1.5) { if (looped(single())) return goTo(trim[0]); v.nodeName === "VIDEO" ? v.pause() : tube("pauseVideo"); rest(true); goTo(trim[0]); }
 }
 function playOrPause() {
   const v = $("player");
@@ -520,14 +521,14 @@ function playOrPause() {
   if (v.nodeName === "VIDEO") return v.paused ? v.play() : v.pause();
   tube(resting ? "playVideo" : "pauseVideo"); rest(!resting);
 }
-function goTo(t) { const v = $("player"); if (!canPlay(single())) return; cued = before = t; flag(t); if (!playing || !v) return; v.nodeName === "VIDEO" ? (v.currentTime = t) : tube("seekTo", t, true); }
+function goTo(t) { const v = $("player"); if (!canPlay(single())) return; cued = before = t; flag(t); laneRest(t); if (!playing || !v) return; v.nodeName === "VIDEO" ? (v.currentTime = t) : tube("seekTo", t, true); }
 let trimSet = null;
 /* The strip after TrimRange of React Bits: the edges are dragged, the chosen part slides as one, a click inside it sets where to play from. */
 function trimmer(d) {
   const all = () => trim || [0, d.duration], least = Math.min(0.2, d.duration), whole = (t) => (t[0] <= 0.05 && t[1] >= d.duration - 0.05 ? null : t);
-  const take = (t) => { trim = whole(t); placeTrim(); drawWill(); };
-  const set = (i, v) => { const t = [...all()]; t[i] = i ? Math.min(d.duration, Math.max(t[0] + least, v)) : Math.max(0, Math.min(t[1] - least, v)); take(t); return t[i]; };
-  const slide = (from, by) => { const m = Math.min(d.duration - from[1], Math.max(-from[0], by)); take([from[0] + m, from[1] + m]); };
+  const take = (t) => { trim = whole(t); placeTrim(); drawWill(); }, unloop = () => { if (!song.loop) return; song.loop = 0; drawSong(); };
+  const set = (i, v) => { unloop(); const t = [...all()]; t[i] = i ? Math.min(d.duration, Math.max(t[0] + least, v)) : Math.max(0, Math.min(t[1] - least, v)); take(t); return t[i]; };
+  const slide = (from, by) => { const m = Math.min(d.duration - from[1], Math.max(-from[0], by)); if (!looped(d)) return take([from[0] + m, from[1] + m]); trim = loopSlide(d, from[0] + m); placeTrim(); drawLane(); drawWill(); };
   trimSet = set;
   const field = (i, name) => h("input.time", { id: "t" + i, "aria-label": name, onkeydown: (e) => { if (e.key === "Enter") e.target.blur(); }, onchange: (e) => { const v = unclock(e.target.value); v == null ? placeTrim() : set(i, v); } });
   const where = (e) => { const r = $("track").getBoundingClientRect(); return ((e.clientX - r.left) / r.width) * d.duration; }, when = (e) => Math.min(d.duration, Math.max(0, where(e)));
@@ -551,13 +552,13 @@ function trimmer(d) {
   const ch = d.chapters.length > 1, live = (b) => ({ hidden: now === null, ...b });
   return h("div.trim", { id: "trim" },
     h("div.points", {}, canPlay(d) && h("button.hold", { id: "hold", onclick: playOrPause }, (() => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 20 20"); s.setAttribute("aria-hidden", "true"); for (let i = 0; i < 2; i++) s.append(document.createElementNS(s.namespaceURI, "path")); return s; })()),
-      h("div.stamps", {}, field(0, "เวลาเริ่ม"), icon("to"), field(1, "เวลาจบ")), h("span.dim.cut1", { id: "thint" }, "ลากขอบเพื่อเลือกช่วง"),
+      h("div.stamps", {}, field(0, "เวลาเริ่ม"), icon("to"), field(1, "เวลาจบ")), h("span.dim.cut1", { id: "thint" }, "ลากขอบเพื่อเลือกช่วง"), loopSeg(d), shotsButton(d),
       h("button.soft.live", live({ title: "ปุ่มลัด I", onclick: () => set(0, now) }), "เริ่มตรงที่เล่น"), h("button.soft.live", live({ title: "ปุ่มลัด O", onclick: () => set(1, now) }), "จบตรงที่เล่น"),
-      ch ? h("select", { id: "tch", "aria-label": "เลือกตอน", onchange: (e) => { const c = d.chapters[e.target.value]; trim = c ? [c.start, Math.min(c.end, d.duration)] : null; placeTrim(); drawWill(); } }, h("option", { value: "" }, "ทั้งคลิป"), h("option", { value: "x", hidden: true }, "เลือกช่วงเอง"), d.chapters.map((c, i) => h("option", { value: String(i) }, `${clock(c.start)}  ${c.title}`)))
+      ch ? h("select", { id: "tch", "aria-label": "เลือกตอน", onchange: (e) => { unloop(); const c = d.chapters[e.target.value]; trim = c ? [c.start, Math.min(c.end, d.duration)] : null; placeTrim(); drawWill(); } }, h("option", { value: "" }, "ทั้งคลิป"), h("option", { value: "x", hidden: true }, "เลือกช่วงเอง"), d.chapters.map((c, i) => h("option", { value: String(i) }, `${clock(c.start)}  ${c.title}`)))
         : h("button.soft", { id: "treset", onclick: () => { trim = null; placeTrim(); drawWill(); } }, "ใช้ทั้งคลิป"),
       h("span.long", { title: "ความยาวที่จะได้" }, icon("cut"), h("span", { id: "tlen" }))),
     h("div.bed", {}, h("div.ruler", { id: "ruler", "aria-hidden": "true" }),
-      h("div.track", { id: "track", onpointerdown: down, onpointermove: move, onpointerup: up, onpointercancel: up, onlostpointercapture: up, onpointerleave: () => { if (!drag) peek(null); } }, h("canvas", { id: "film" }), h("canvas", { id: "film2" }),
+      h("div.track", { id: "track", onpointerdown: down, onpointermove: move, onpointerup: up, onpointercancel: up, onlostpointercapture: up, onpointerleave: () => { if (!drag) peek(null); } }, h("canvas", { id: "film" }), h("canvas", { id: "film2" }), h("canvas", { id: "rules" }),
         d.chapters.slice(1).map((c) => h("div.tick", { style: { left: (c.start / d.duration) * 100 + "%" } })), h("div.sel", { id: "sel" }), h("div.at1", { id: "at1" }), grip(0, "จุดเริ่ม"), grip(1, "จุดจบ"), h("div.head", { id: "head" }))));
 }
 function placeTrim() {
@@ -567,6 +568,7 @@ function placeTrim() {
   [a, b].forEach((v, i) => { $("g" + i).setAttribute("aria-valuenow", Math.round(v)); $("g" + i).setAttribute("aria-valuetext", clockX(v)); });
   $("track").classList.toggle("part", !!trim); $("tlen").textContent = clockX(b - a); $("thint").hidden = !!trim || now !== null; if ($("treset")) $("treset").hidden = !trim;
   if (!playing || resting) flag(cued ?? (playing ? now : null)); holdFace();
+  drawRules(d);
   if ($("tch")) { const i = trim ? d.chapters.findIndex((c) => Math.abs(c.start - a) < 0.05 && Math.abs(Math.min(c.end, d.duration) - b) < 0.05) : -1; $("tch").value = !trim ? "" : i < 0 ? "x" : String(i); }
 }
 const mod = (e) => (S.platform === "mac" ? e.metaKey : e.ctrlKey) && !e.altKey;
@@ -597,9 +599,9 @@ function drawMany(el) {
 /* ------------------------------------------------------------ output settings */
 function setSpec(patch) { Object.assign(spec, patch); for (const k in spec) if (spec[k] === undefined) delete spec[k]; perKind[kindOf(spec.format)] = spec.format; drawMake(); const d = single(); if (d && $("film") && d.strip !== asWave(d)) film(d); }
 function choose(f) {
-  const was = spec.format, open = single() && songOpen(single()); if (f === was) return;
+  const was = spec.format, open = single() && songOpen(single()), cutWas = shotsOpen(single()); if (f === was) return;
   setSpec({ format: f, vcodec: undefined, acodec: undefined, vid: undefined, aid: undefined, abit: undefined, split: kindOf(f) === "extra" ? undefined : spec.split });
-  if (single() && ((f === "jpg") !== (was === "jpg") || open !== songOpen(single()))) drawStage(); else if (open) drawSong();
+  if (single() && ((f === "jpg") !== (was === "jpg") || open !== songOpen(single()) || cutWas !== shotsOpen(single()))) drawStage(); else if (open) drawSong();
 }
 const applyPreset = (p) => { const { stem, best } = spec; spec = { ...(stem && kindOf(p.spec.format) === "audio" ? { stem, best } : {}), ...p.spec }; setSpec({}); };
 
@@ -716,7 +718,7 @@ function songNote(d) {
 function songSpec(d) {
   if (!songOpen(d)) return song.on === false ? { on: false } : null;
   const b = songBase(d), f = d.song && !d.song.none ? d.song : null, half = f && b.bpm && f.bpm ? b.bpm / f.bpm : 1, steady = !!f?.steady && [0.5, 1, 2].includes(half);
-  return { on: true, name: song.name !== false, shift: canChange() ? song.shift || 0 : 0, speed: songSpeed(d), align: canAlign() && !!song.align,
+  return { on: true, name: song.name !== false, shift: canChange() ? song.shift || 0 : 0, speed: songSpeed(d), align: canAlign() && !!song.align && !looped(d), loop: looped(d) ? song.loop : undefined, marks: song.marks ? marksWant(d) || undefined : undefined,
     know: b.bpm || b.key ? { bpm: b.bpm, key: b.key ? plainKey(b.key) : null, steady, first: f?.first || 0, start: f?.start || 0 } : undefined };
 }
 /* sound: a soft tone for the notes and chords, a tick for the tempo */
@@ -745,14 +747,17 @@ function drawSong() {
   const press = (n) => (e) => { e.preventDefault(); ring([n]); };
   const pianoKey = (n, cls, style) => h("button." + cls + (notes.includes(n % 12) ? ".in" : "") + (k && n % 12 === k[0] ? ".root" : ""), { "data-k": "n" + n, style, tabindex: "-1", "aria-label": NOTE[n % 12], onpointerdown: press(60 + n) }, notes.includes(n % 12) ? h("span", {}, NOTE[n % 12]) : "");
   const piano = h("div.piano", { role: "group", "aria-label": k ? "โน้ตที่ร้องได้ในคีย์ " + keyWord(k) : "เปียโน" }, [...PIANO, ...PIANO.map((n) => n + 12)].map((n) => pianoKey(n, "w")), [0, 1].flatMap((o) => BLACK.map(([n, at]) => pianoKey(n + o * 12, "b", { left: ((at + o * 7) / 14) * 100 + "%" }))));
-  const chords = h("div.chords", { role: "group", "aria-label": "คอร์ดในคีย์นี้" }, k ? chordsOf(k).map(([n, q]) => h("button.soft", { "data-k": "c" + n, title: "ฟังคอร์ด", onclick: () => ring([48 + n, 60 + n, 60 + n + (q === "m" ? 3 : 4), 67 + n], 0, 1.8, 0.24) }, NOTE_IN(k, n) + q)) : h("span.dim", {}, wait ? "กำลังฟังเพลงเพื่อหาคีย์และ BPM" : "เลือกคีย์เพื่อดูโน้ตและคอร์ดที่เข้ากัน"));
+  const g = songGrid(d), mine = g?.used.length ? g.used.slice(0, 8).map(([n, q]) => [mod12(n + shift), q]) : k && chordsOf(k);
+  const chords = h("div.chords", { role: "group", "aria-label": g?.used.length ? "คอร์ดในเพลงนี้" : "คอร์ดที่เข้ากับคีย์นี้" }, mine ? [h("span.dim", {}, g?.used.length ? "คอร์ดในเพลง" : "คอร์ดที่เข้ากัน"), mine.map(([n, q]) => h("button.soft", { "data-k": "c" + n + q, title: "ฟังคอร์ด", onclick: () => ringChord([n, q]) }, noteOf(k, n) + q))] : h("span.dim", {}, wait ? "กำลังฟังเพลงเพื่อหาคีย์และ BPM" : "เลือกคีย์เพื่อดูโน้ตและคอร์ดที่เข้ากัน"));
   const step = (name, text, sub, less, more, lo, hi) => h("div.step", {}, h("b", {}, name), h("div", {}, h("button.soft", { "aria-label": name + " ลด", disabled: lo, onclick: less }, "−"), h("span", { "aria-live": "polite" }, text, h("small", {}, sub)), h("button.soft", { "aria-label": name + " เพิ่ม", disabled: hi, onclick: more }, "+")));
   const to = (v) => set({ to: Math.abs(v - b.bpm) < 0.05 ? undefined : v });
-  swap(el, facts, piano, chords,
+  swap(el, facts, autoTune(d), piano, chords,
     change && h("div.steps", {}, step("เปลี่ยนคีย์", shift ? (shift > 0 ? "+" : "−") + Math.abs(shift) + (k ? " " + keyText(k) : "") : "เดิม", "", () => set({ shift: shift - 1 }), () => set({ shift: shift + 1 }), shift <= -12, shift >= 12),
       step("ความเร็ว", speed === 1 ? "เดิม" : out + " BPM", "", () => to(Math.ceil(b.bpm * speed) - 1), () => to(Math.floor(b.bpm * speed) + 1), !b.bpm || speed <= 0.5, !b.bpm || speed >= 2)),
     h("div.keep", {}, h("label.tick", { title: "เช่น 128 BPM F#m ต่อท้ายชื่อ และฝังไว้ในไฟล์ให้โปรแกรมทำเพลงอ่าน" }, h("input", { type: "checkbox", checked: song.name !== false, onchange: () => set({ name: song.name === false }) }), "ใส่ในชื่อไฟล์"),
-      canAlign() && h("label.tick", { title: f?.steady ? "ไฟล์เริ่มตรงจังหวะพอดี วางต้นโปรเจกต์แล้วลงเส้นตารางเลย" : "ใช้ได้เมื่อเพลงมีจังหวะคงที่" }, h("input", { type: "checkbox", disabled: !songSpec(d)?.know?.steady, checked: !!song.align && !!songSpec(d)?.know?.steady, onchange: () => set({ align: !song.align }) }), "เริ่มไฟล์ตรงจังหวะ")));
+      canAlign() && h("label.tick", { title: f?.steady ? "ไฟล์เริ่มตรงจังหวะพอดี วางต้นโปรเจกต์แล้วลงเส้นตารางเลย" : "ใช้ได้เมื่อเพลงมีจังหวะคงที่" }, h("input", { type: "checkbox", disabled: !songSpec(d)?.know?.steady || looped(d), checked: !!song.align && !looped(d) && !!songSpec(d)?.know?.steady, onchange: () => set({ align: !song.align }) }), "เริ่มไฟล์ตรงจังหวะ"),
+      g && h("label.tick", { title: "ได้ไฟล์ที่เปิดใน Premiere หรือ DaVinci แล้วมีมาร์กเกอร์ตรงทุกจังหวะ" }, h("input", { type: "checkbox", checked: !!song.marks, onchange: () => { set({ marks: !song.marks }); document.querySelector(".marks")?.scrollIntoView({ block: "end", behavior: calm.matches ? "auto" : "smooth" }); } }), "มาร์กเกอร์ตามจังหวะ")), g && song.marks && marksBox(d));
+  drawLane(); laneNow = ""; laneShow(shownAt); placeTrim();
 }
 const NOTE_IN = (k, n) => (/♭/.test(keyText(k)) || ["F", "Dm", "Gm", "Cm", "Fm"].includes(keyText(k)) ? MAJ : NOTE)[n].replace("F♯", /♭/.test(keyText(k)) || ["Cm", "Fm"].includes(keyText(k)) ? "G♭" : "F♯");
 
@@ -847,16 +852,18 @@ function plan(sp, d = single(), cut = trim) {
     if (sp.split && d.chapters.length > 1 && !trim) note = `แยกเป็น ${d.chapters.length} ไฟล์ตามตอน`;
   }
   if (stemOf(sp).length && d) { size = stemSize(sp, (cut ? cut[1] - cut[0] : d.duration) / (d === single() ? songSpeed(d) : 1)); line = ({ orig: "WAV 32-bit float", m4a: `AAC ${sp.abit || 320}k`, opus: `Opus ${sp.abit || 192}k` }[sp.format] || line) + (stemOf(sp).length > 1 ? ` ${stemOf(sp).length} ไฟล์` : ""); }
-  if (kind === "audio" && d && songOpen(d) && canChange()) { const s = songSpec(d), t = [s.shift && "เปลี่ยนคีย์", s.speed !== 1 && "เปลี่ยนความเร็ว"].filter(Boolean).join("และ"); if (t) note = t + "จากต้นฉบับ"; }
+  if (kind === "audio" && d && songOpen(d) && canChange()) { const s = songSpec(d), t = [s.shift && "เปลี่ยนคีย์", s.speed !== 1 && "เปลี่ยนความเร็ว"].filter(Boolean).join("และ"); if (t) note = t + "จากต้นฉบับ"; if (looped(d) && cut === trim) note = `ลูป ${song.loop} ห้อง เล่นวนต่อกันสนิท` + (song.name !== false ? " มี BPM และคีย์ในชื่อไฟล์" : ""); }
   return { size, line, note, quick, bad };
 }
 function drawWill() {
+  const tool = $("cutter"); if (tool && tool.hidden === !!canShot(single())) tool.replaceWith(shotsButton(single()));
   const will = $("will"), btn = $("goBtn"); if (!will) return; btn.parentElement.classList.toggle("apart", stemOf(spec).length > 0);
   if (here === "conv") return drawIntoWill(will, btn);
   const n = picked().length, loading = tray.some((t) => t.loading); btn.disabled = !n || loading;
   btn.replaceChildren(loading ? "กำลังอ่านลิงก์" : stemOf(spec).length && !(tray.length > 1) ? `ดาวน์โหลด ${stemName(spec.stem)}`.replace("ด เ", "ดเ") : `ดาวน์โหลด ${label(spec.format)}` + (tray.length > 1 ? ` ${n} ไฟล์` : ""));
   if (loading && !single() && tray.length === 1) return will.replaceChildren();
   const p = plan(spec); if (p.bad) btn.disabled = true;
+  if (shotsOpen(single())) { const w = shotWill(single(), p); Object.assign(p, { size: w.size, line: w.line, note: w.note || (shot.out.includes("clips") ? "โหลดต้นฉบับครั้งเดียว แล้วตัดทุกช็อตให้ตรงเฟรม" : ""), quick: false }); btn.disabled ||= !w.ready || !shot.out.length; btn.replaceChildren(w.n ? `ดาวน์โหลด ${w.n} ช็อต` : "ดาวน์โหลดทุกช็อต"); }
   const now = $("make").querySelector(".formats [aria-pressed=true] small"); if (now) now.textContent = bytes(p.size);
   const had = will.querySelector(".size"), size = had || h("span.size", { role: "img" }); roll(size, p.size > 0 ? bytes(p.size) : ""); will.replaceChildren(h("div", {}, h("b.cut1", {}, p.line), size), h("p", {}, stemOf(spec).length ? stemNote(spec, picked().reduce((n, t) => n + (t.data ? (single() && trim ? trim[1] - trim[0] : t.data.duration) || 0 : 0), 0), setSpec) : p.note, p.quick ? " " : "", p.quick && h("button.link", { onclick: () => setSpec({ vcodec: "copy" }) }, "ไม่แปลง เร็วกว่า")));
 }
@@ -866,7 +873,7 @@ let sending = false;
 async function startDownload() {
   const rows = picked(), d = single(); if (!rows.length) return;
   const s = { ...spec }; if (!d) { delete s.vid; delete s.aid; }
-  if (d && trim) s.section = trim;
+  const cutUp = d && shotsOpen(d); if (d && trim && !cutUp) s.section = trim; if (cutUp) { s.shots = shotSpec(d); if (!s.shots) return; }
   if (kindOf(s.format) === "audio") { const g = d ? songSpec(d) : songOnMany(); if (g) s.song = g; }
   if (d && tags.edited) s.tags = { title: tags.title, artist: tags.artist, album: tags.album };
   const items = rows.map((t) => ({ url: t.data?.url || t.url, title: t.data?.title, channel: t.data?.channel, thumb: t.data?.thumb, duration: t.data?.duration, index: t.index, folder: t.folder, apple: t.data?.apple }));
@@ -894,8 +901,8 @@ async function pickFiles(folder) {
 }
 async function fromJob(j, made) { const r = await run("local", { job: j.id, made: !!made }); if (!r.error) { turn("conv"); clearTray(true); addFiles(r.files); } }
 /** What was set for one file (its cut, its place in the frame, its tags) stays with that file. */
-const keep = () => { const t = inHand(); if (t) Object.assign(t, { trim, tags, song }); };
-const lay = (t) => { trim = t?.trim || null; cued = null; song = t?.song || {}; tags = t?.tags || (t?.data ? { title: t.data.track || "", artist: t.data.artist || "", album: t.data.album || "" } : {}); playing = false; now = null; hush(); };
+const keep = () => { const t = inHand(); if (t) Object.assign(t, { trim, tags, song, shot }); };
+const lay = (t) => { trim = t?.trim || null; cued = null; song = t?.song || {}; shot = t?.shot || freshShot(); tags = t?.tags || (t?.data ? { title: t.data.track || "", artist: t.data.artist || "", album: t.data.album || "" } : {}); playing = false; now = null; hush(); };
 function hold(t) { keep(); held = tray.length > 1 ? t : null; lay(inHand()); show(); }
 function addFiles(files) {
   reading = 0; turn("conv"); const good = files.filter((f) => !f.error && !tray.some((t) => t.url === f.url)), bad = files.filter((f) => f.error);
@@ -1032,19 +1039,23 @@ function drawIntoWill(will, btn) {
   btn.replaceChildren(join ? `รวม ${n} ไฟล์เป็น ${label(spec.format)}` : n && stemOf(spec).length && tray.length === 1 ? `แยก ${stemName(spec.stem)}`.replace("แยก เสียงแยก", "แยกเสียง") : `แปลงเป็น ${label(spec.format)}` + (tray.length > 1 ? ` ${n} ไฟล์` : ""));
   const note = !n ? (picked().length ? "ไฟล์ที่เลือกแปลงเป็นแบบนี้ไม่ได้" : "ยังไม่ได้เลือกไฟล์") : skipped ? `ข้าม ${skipped} ไฟล์ที่แปลงเป็นแบบนี้ไม่ได้` : join ? "ขนาดภาพตามไฟล์แรก" : kind === "still" ? (spec.format === "gif" ? "" : rows.some((t) => t.data.kind === "video") ? "จากภาพตรงจุดเริ่มที่เลือก" : "")
     : kind === "audio" ? (spec.format === "orig" ? "" : ["wav", "aiff", "flac", "alac"].includes(spec.format) && a && !a.lossless ? `ต้นฉบับเป็น ${cname(a.codec)} แปลงแล้วไม่ชัดกว่าเดิม` : "") : all.every((x) => x.copy) ? "ไม่ต้องแปลงภาพ เสร็จเร็วและคมเท่าเดิม" : all.some((x) => x.hdr) ? "ปรับสี HDR ให้ดูถูกต้องบนจอทั่วไป" : spec.size === "mb" ? "แปลงสองรอบเพื่อให้พอดีขนาด" : ["prores", "proxy"].includes(spec.format) ? "เก็บ timecode และเสียงทุกแทร็กไว้" : "";
+  if (single() && shotsOpen(single())) { const w = shotWill(single(), { size }); btn.disabled = !w.ready || !shot.out.length; btn.replaceChildren(w.n ? `แยก ${w.n} ช็อต` : "แบ่งเป็นช็อต"); const had = will.querySelector(".size"), box = had || h("span.size", { role: "img" }); roll(box, w.size > 0 ? bytes(w.size) : ""); will.replaceChildren(h("div", {}, h("b.cut1", {}, w.line), box), h("p", {}, w.note || "ตัดตรงเฟรม ไฟล์เดิมไม่ถูกแก้")); return; }
   const line = !n ? "" : n > 1 && !join ? `${n} ไฟล์ ${kind === "video" ? p.line.split(" ").slice(0, -1).join(" ") : p.line.split(" ")[0]}` : p.line;
   const had = will.querySelector(".size"), box = had || h("span.size", { role: "img" }); roll(box, size > 0 ? bytes(size) : ""); will.replaceChildren(h("div", {}, h("b.cut1", {}, line), box), h("p", {}, n && stemOf(spec).length ? stemNote(spec, rows.reduce((m, t) => m + (t.trim ? t.trim[1] - t.trim[0] : t.data.duration || 0), 0), setInto) : note));
   const now1 = $("make").querySelector(".formats [aria-pressed=true] small"); if (now1) now1.textContent = bytes(size);
 }
+/** What was set for a file that is not in view. */
+const asSet = (t) => { const was = [song, trim]; [song, trim] = [t.song, t.trim || null]; try { return songSpec(t.data) || undefined; } finally { [song, trim] = was; } };
 async function startConvert() {
   if (sending) return; keep(); const rows = able(); if (!rows.length) return; const kind = kindOf(spec.format), { join, lutName: _n, ...s } = spec, d = single();
-  const items = rows.map((t) => ({ id: t.data.id, section: t.trim || undefined, at: t.at, tags: t.tags?.edited ? { title: t.tags.title, artist: t.tags.artist, album: t.tags.album } : undefined, song: kind !== "audio" ? undefined : t.data === d ? songSpec(d) || undefined : t.song?.on ? { on: true, name: t.song.name !== false } : undefined }));
+  const items = rows.map((t) => ({ id: t.data.id, section: t.trim || undefined, at: t.at, tags: t.tags?.edited ? { title: t.tags.title, artist: t.tags.artist, album: t.tags.album } : undefined, song: kind !== "audio" ? undefined : t.data === d ? songSpec(d) || undefined : t.song && Object.keys(t.song).length ? asSet(t) : undefined }));
+  if (d && shotsOpen(d)) { s.shots = shotSpec(d); if (!s.shots) return; delete items[0].section; }
   sending = true; const r = await run("convert", { items, spec: s, join: joins() }); sending = false; if (r.error) return;
   const b = $("goBtn"); if (b) { b.replaceChildren("เริ่มแปลงแล้ว"); setTimeout(drawWill, 1400); if (d) setTimeout(fly, 60); }
   $("list").scrollTo({ left: 0, behavior: calm.matches ? "auto" : "smooth" });
 }
 /* ------------------------------------------------------------ downloads */
-const STAGE = { prepare: "เตรียม", download: "โหลด", both: "โหลดและแปลง", section: "โหลดช่วง", convert: "แปลง", finish: "เก็บไฟล์", song: "หา BPM และคีย์", heal: "อัปเดต Engine", line: "รอคิวแยกเสียง", tools: "โหลดตัวแยกเสียง", try: "เช็กเครื่อง", stems: "แยกเสียง" };
+const STAGE = { prepare: "เตรียม", download: "โหลด", both: "โหลดและแปลง", section: "โหลดช่วง", convert: "แปลง", finish: "เก็บไฟล์", song: "หา BPM และคีย์", heal: "อัปเดต Engine", line: "รอคิวแยกเสียง", tools: "โหลดตัวแยกเสียง", try: "เช็กเครื่อง", stems: "แยกเสียง", shots: "แบ่งช็อต" };
 let dragged = false;
 const cards = new Map(), LIVE = ["running", "queued"];
 const isQ = (j) => ["queued", "running", "paused", "error"].includes(j.status);
@@ -1265,6 +1276,7 @@ function listen() {
     else if (kind === "engine") { S.engine = value; drawBanner(); drawNav(); if ($("settings").open) drawSettings(); }
     else if (kind === "separator") { haveStems(value); }
     else if (kind === "login") heardLogin(value);
+    else if (kind === "looking") shotsGo(value);
     else if (kind === "self") { const was = S.self.ready; S.self = value; drawSelf(was); }
     else if (kind === "settings") applySettings(value);
     else if (kind === "frame") { S.frame = value; drawFrame(); }
