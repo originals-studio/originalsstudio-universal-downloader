@@ -189,7 +189,7 @@ function shine() {
     css = (c) => `rgb(${c.map((v) => Math.round(v * 255)).join()})`;
   silk.colours(dark ? [tone(at(0), 0.008), tone(at(0), 0.045), tone(at(1), beam.length ? 0.1 : 0.12), tone(at(2), 0.02)] : [tone(at(0), 0.9), tone(at(0), 0.7), tone(at(1), 0.62), tone(at(2), 0.82)]);
   top1 = tone(at(0), dark ? 0.03 : 0.74).map((v) => Math.round(v * 255)); rim();
-  const root = document.documentElement.style; root.setProperty("--accent", beam.length ? css(tone([at(0)[0], 0.8], dark ? 0.42 : 0.14)) : "var(--ink)"); root.setProperty("--accent-wash", beam.length ? css(tone([at(0)[0], 0.45], dark ? 0.035 : 0.76)) : "var(--held)");
+  const root = document.documentElement.style; root.setProperty("--accent", beam.length ? css(tone([at(0)[0], 0.8], dark ? 0.42 : 0.14)) : "var(--ink)"); if (beam.length) root.setProperty("--lit", css(tone([at(0)[0], 0.85], 0.45))); else root.removeProperty("--lit"); root.setProperty("--accent-wash", beam.length ? css(tone([at(0)[0], 0.45], dark ? 0.035 : 0.76)) : "var(--held)");
 }
 /** The system draws its own bar above ours. Both are given one colour here, and change together, so the window is one surface. */
 let top1 = [11, 11, 13], edge = null, edgeTo = "", edgeId = 0, taken = true;
@@ -733,7 +733,7 @@ function tickTock() {
   const run = () => { const d = single(), b = d && songBase(d).bpm; if (!b) return hush(); const bpm = b * songSpeed(d); while (next < a.currentTime + 0.25) { ring([n % 4 ? 84 : 91], next - a.currentTime, 0.05, 0.3, "square"); const led = $("tick"), wait = (next - a.currentTime) * 1000; if (led) setTimeout(() => play(led, [{ transform: "scale(1.07)" }, { transform: "none" }], { duration: 160 }), wait); next += 60 / bpm; n++; } };
   run(); beatId = setInterval(run, 60); $("tick")?.setAttribute("aria-pressed", "true");
 }
-const PIANO = [0, 2, 4, 5, 7, 9, 11], BLACK = [[1, 1], [3, 2], [6, 4], [8, 5], [10, 6]];
+const PIANO = [0, 2, 4, 5, 7, 9, 11], BLACK = [[1, 0.9], [3, 2.1], [6, 3.88], [8, 5], [10, 6.12]]  /* where a real piano has them */;
 function drawSong() {
   const el = $("song"), d = single(); if (!el || !d) return; const f = d.song, b = songBase(d), wait = !f && d.finding, change = canChange(), shift = change ? song.shift || 0 : 0;
   const set = (patch) => { Object.assign(song, patch); drawSong(); drawWill(); }, k = b.key && [(b.key[0] + shift + 24) % 12, b.key[1]], notes = k ? scaleOf(k) : [], speed = songSpeed(d), out = b.bpm && Math.round(b.bpm * speed * 10) / 10;
@@ -746,7 +746,7 @@ function drawSong() {
       h("div.mini", {}, alt ? h("button.soft", { title: "อีกคีย์ที่เป็นไปได้", onclick: () => set({ key: plainKey(alt), shift: 0 }) }, "หรือ " + keyWord(alt)) : null)));
   const press = (n) => (e) => { e.preventDefault(); ring([n]); };
   const pianoKey = (n, cls, style) => h("button." + cls + (notes.includes(n % 12) ? ".in" : "") + (k && n % 12 === k[0] ? ".root" : ""), { "data-k": "n" + n, style, tabindex: "-1", "aria-label": NOTE[n % 12], onpointerdown: press(60 + n) }, notes.includes(n % 12) ? h("span", {}, NOTE[n % 12]) : "");
-  const piano = h("div.piano", { role: "group", "aria-label": k ? "โน้ตที่ร้องได้ในคีย์ " + keyWord(k) : "เปียโน" }, [...PIANO, ...PIANO.map((n) => n + 12)].map((n) => pianoKey(n, "w")), [0, 1].flatMap((o) => BLACK.map(([n, at]) => pianoKey(n + o * 12, "b", { left: ((at + o * 7) / 14) * 100 + "%" }))));
+  const piano = h("div.piano", { role: "group", "aria-label": k ? "โน้ตที่ร้องได้ในคีย์ " + keyWord(k) : "เปียโน" }, h("div.bedkeys", {}, [...PIANO, ...PIANO.map((n) => n + 12)].map((n) => pianoKey(n, "w")), [0, 1].flatMap((o) => BLACK.map(([n, at]) => pianoKey(n + o * 12, "b", { left: ((at + o * 7) / 14) * 100 + "%" })))));
   const g = songGrid(d), mine = g?.used.length ? g.used.slice(0, 8).map(([n, q]) => [mod12(n + shift), q]) : k && chordsOf(k);
   const chords = h("div.chords", { role: "group", "aria-label": g?.used.length ? "คอร์ดในเพลงนี้" : "คอร์ดที่เข้ากับคีย์นี้" }, mine ? [h("span.dim", {}, g?.used.length ? "คอร์ดในเพลง" : "คอร์ดที่เข้ากัน"), mine.map(([n, q]) => h("button.soft", { "data-k": "c" + n + q, title: "ฟังคอร์ด", onclick: () => ringChord([n, q]) }, noteOf(k, n) + q))] : h("span.dim", {}, wait ? "กำลังฟังเพลงเพื่อหาคีย์และ BPM" : "เลือกคีย์เพื่อดูโน้ตและคอร์ดที่เข้ากัน"));
   const step = (name, text, sub, less, more, lo, hi) => h("div.step", {}, h("b", {}, name), h("div", {}, h("button.soft", { "aria-label": name + " ลด", disabled: lo, onclick: less }, "−"), h("span", { "aria-live": "polite" }, text, h("small", {}, sub)), h("button.soft", { "aria-label": name + " เพิ่ม", disabled: hi, onclick: more }, "+")));
