@@ -208,8 +208,8 @@ def _graph(here, name, pack):
 class Net:
     """open_(path) -> a network that answers run({name: numbers}); for Apple's chips fission_mlx does both."""
 
-    def __init__(self, here, big, way, open_, turns=1):
-        self.big, self.turns, self.way, self.open = big, turns, way, open_
+    def __init__(self, here, big, way, open_, turns=1, few=False):
+        self.big, self.turns, self.way, self.open, self.few = big, turns, way, open_, few  # few: the graphs in fewer steps
         self.here, self.nets, self.turn = here, {}, None
         self.s = told()["shapes"]["large" if big else "small"]
         if big:
@@ -222,7 +222,7 @@ class Net:
                 from . import fission_mlx as M
                 self.nets[part, pack] = (M.Encoder if part == "e" else M.Separator)(self.here / pack, told()["files"][pack], self.s)
             else:
-                name = ("large" if self.big else "small") + f"-{part}" + ("-cpu" if self.way == "cpu" else "") + ".onnx"
+                name = ("large" if self.big else "small") + f"-{part}" + ("-cpu" if self.way == "cpu" else "-few" if self.few else "") + ".onnx"
                 self.nets[part, pack] = self.open(_graph(self.here, name, pack))
         return self.nets[part, pack]
 

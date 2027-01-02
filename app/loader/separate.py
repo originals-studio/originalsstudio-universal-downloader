@@ -509,7 +509,12 @@ def looks(net, way):
     return turns(state().get(f"{net}/{way}")) if net == "large" else 1
 
 
-def singer(net, way, lib, parts=("voice",)):
+def few(net, way):
+    """Does this card run the graphs of fewer steps, with the same sound and quicker?"""
+    return bool(state().get(f"few {net}/{way}"))
+
+
+def singer(net, way, lib, parts=("voice",), fewer=None):
     """A network that takes one piece of a song, [2, n] at 44.1 kHz, and gives its parts, [parts, 2, n]."""
     if way == "test":
         part = float(os.environ["OL_NET"])
@@ -520,7 +525,7 @@ def singer(net, way, lib, parts=("voice",)):
     from . import fission
     if str(lib) not in sys.path:
         sys.path.insert(0, str(lib))
-    n = fission.Net(HERE, net == "large", way, lambda g: opened(g, way), looks(net, way))
+    n = fission.Net(HERE, net == "large", way, lambda g: opened(g, way), looks(net, way), few(net, way) if fewer is None else fewer)
 
     def do(x):
         return n.sing(x, list(parts))
@@ -571,8 +576,11 @@ def loud(y):
     return np.sqrt(z.reshape(FRAMES // 20, 20, BINS // 64, 64).mean((1, 3))).ravel()
 
 
-def check(net, way, lib, part="voice"):
-    """Does it work here, and how fast? A driver can be wrong without saying so, so the answer is compared with the known one."""
+def check(net, way, lib, part="voice", fewer=""):
+    """Does it work here, and how fast? A driver can be wrong without saying so, so the answer is compared with the known one,
+    and that of the graphs of fewer steps, sample by sample, with what this same card gave before."""
+    was = HERE / "trial.npy"
+    given = []
     if net == "polar":
         n, x = network(way, lib), spectrum(trial())[1]
 
@@ -582,11 +590,12 @@ def check(net, way, lib, part="voice"):
     else:
         from .fission import trial as song
         parts = [part] if net == "large" else list(PACKS)  # the small one finds all of them in one go
-        do, x = singer(net, way, lib, parts), song()
+        do, x = singer(net, way, lib, parts, bool(fewer)), song()
         do.net.ready(parts)
 
         def ask():
-            return np.concatenate([loud(y) for y in do(x)])
+            given[:] = do(x)
+            return np.concatenate([loud(y) for y in given])
         known, off = json.loads((NET / "trial-fission.json").read_text("utf-8"))[net], 0.08
         known = sum((known[p] for p in parts), [])
     if way != "cpu":
@@ -598,18 +607,29 @@ def check(net, way, lib, part="voice"):
     if not like > 0.99 or np.abs(got - known).max() > off * (known.max() if net != "polar" else 1):
         raise RuntimeError(f"wrong answer: like {like:.4f}, off by {np.abs(got - known).max():.4f} of {known.max():.4f}")
     sys.stderr.write(f"like {like:.5f}, off by {np.abs(got - known).max() / known.max():.5f}\n")
+    if fewer:
+        a = np.load(was)
+        same = 10 * np.log10((a ** 2).sum() / max(1e-12, ((a - np.stack(given)) ** 2).sum()))
+        sys.stderr.write(f"fewer steps: {same:.1f} dB above the difference\n")
+        if not same > SAME:
+            raise RuntimeError("fewer steps, another sound")
+    elif way == "card" and given:
+        np.save(was, np.stack(given))
     return took / PIECES[net][1]
 
 
-def measure(net, way, lib, part):
+SAME = 40  # dB: a hundredth, where the best network is off by a tenth
+
+
+def measure(net, way, lib, part, *fewer):
     """Tried in a process of its own, for a bad driver takes everything down with it."""
     try:
-        r = subprocess.run([python(), "-m", "loader.separate", "check", net, way, str(lib), part], cwd=APP_DIR, capture_output=True, stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
+        r = subprocess.run([python(), "-m", "loader.separate", "check", net, way, str(lib), part, *fewer], cwd=APP_DIR, capture_output=True, stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
                            env={**os.environ, "PYTHONPATH": str(APP_DIR), "PYTHONUTF8": "1"}, timeout=900, **NO_WINDOW)
         pace, why = next((float(x[5:]) for x in r.stdout.splitlines() if x.startswith("took ")), None), f"({r.returncode}) {r.stderr[-1500:]}"
     except subprocess.TimeoutExpired:
         pace, why = None, "(no answer)"
-    sys.stderr.write(f"separator: {net} on {way} " + (f"{pace:.2f} s a second of song\n" if pace is not None else f"does not work {why}\n"))
+    sys.stderr.write(f"separator: {net} on {way}{' in fewer steps' if fewer else ''} " + (f"{pace:.3f} s a second of song\n" if pace is not None else f"does not work {why}\n"))
     return pace
 
 
@@ -618,11 +638,19 @@ def choose(todo, parts, coming, note):
     slow = None
     for net, way, name in todo:
         lib = [fetch(f, coming(f)) for f in [*files(net, parts), name]][-1]
-        pace = state().get(f"{net}/{way}")
+        pace, new = state().get(f"{net}/{way}"), None
         if pace is None:
             note("try")
-            pace = measure(net, way, lib, heard(parts)[0])
+            pace = new = measure(net, way, lib, heard(parts)[0])
             keep(**({f"{net}/{way}": pace} if pace is not None else {f"failed {net}/{way}": time.time()}))
+        if way == "card" and net != "polar" and f"few {net}/{way}" not in state() and pace is not None:
+            note("try")  # once on each computer
+            plain = new or measure(net, way, lib, heard(parts)[0])
+            quick = plain and measure(net, way, lib, heard(parts)[0], "few")
+            good = bool(quick and quick < plain * 0.97)
+            pace = pace * quick / plain if good else pace
+            keep(**{f"few {net}/{way}": good, f"{net}/{way}": pace})
+            (HERE / "trial.npy").unlink(missing_ok=True)
         if pace is None:
             continue
         if slow and slow[0] <= pace:
@@ -729,7 +757,7 @@ def separate(src, stream, seconds, parts, tmp, on, note, section=None, best=Fals
     def again(net, way, lib):
         """Only what is not known of this song yet is looked for."""
         try:
-            kept = Kept(src, stream, section, [net, looks(net, way)], seconds, need)
+            kept = Kept(src, stream, section, [net, looks(net, way), few(net, way)], seconds, need)
         except OSError as e:  # a convenience, never a reason to stop
             sys.stderr.write(f"separator: nothing is kept: {e!r}\n")
             kept = None
@@ -779,6 +807,9 @@ def separate(src, stream, seconds, parts, tmp, on, note, section=None, best=Fals
                 if isinstance(e, OSError) and e.errno == 28 or way == "cpu":
                     raise
                 sys.stderr.write(f"separator: {net} on {way} gave up, the next one starts again: {e!r}\n")
+                if few(net, way):  # first as it always was
+                    keep(**{f"few {net}/{way}": False})
+                    continue
                 keep(**{f"{net}/{way}": None})  # tried anew before the next song: the card or its driver may be another one now
                 todo = [x for x in todo if x[:2] != (net, way)]
                 if net == "large" or not todo:

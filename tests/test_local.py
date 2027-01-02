@@ -679,6 +679,7 @@ def test_another_way_takes_over(tmp_path, monkeypatch, best):
         return run
     monkeypatch.delenv("OL_NET", raising=False)
     monkeypatch.setattr(P, "HERE", tmp_path / "sep")
+    monkeypatch.setattr(P.Kept, "PLACE", tmp_path / "kept")
     monkeypatch.setattr(P, "STATE", tmp_path / "sep/state.json")
     monkeypatch.setattr(P, "memory", lambda: 24 * P.GB)
     monkeypatch.setattr(P, "ways", lambda: [("card", "win"), ("cpu", "win")])
@@ -689,9 +690,78 @@ def test_another_way_takes_over(tmp_path, monkeypatch, best):
     src = song(tmp_path, 44100, 45)
     r = P.separate(src, {"index": 0, "sample_rate": "44100"}, 45, ["voice"], tmp_path, lambda *a: None, lambda s: None, best=best, warn=warn)
     x, v = numbers(src), numbers(r["voice"])
-    assert P.state() == {"polar/cpu": P.state()["polar/cpu"]}
+    assert P.state() == {"polar/cpu": P.state()["polar/cpu"], "few small/card": False, **({"few large/card": False} if best else {})}
     assert said == [("large", "card")] * best + [("small", "card"), ("polar", "card"), ("polar", "cpu")] and len(warn) == best
     assert x.shape == v.shape and np.abs(v - x / 4)[50:-50].max() < 0.004
+
+
+def test_each_card_is_asked_once_about_fewer_steps(tmp_path, monkeypatch):
+    """Quicker graphs are used only where they gave the same sound and really were quicker; a card that gives up on them goes on as before."""
+    from loader import separate as P
+    monkeypatch.setattr(P, "STATE", tmp_path / "state.json")
+    monkeypatch.setattr(P, "HERE", tmp_path)
+    monkeypatch.setattr(P.Kept, "PLACE", tmp_path / "kept")
+    monkeypatch.setattr(P, "fetch", lambda *a: "lib")
+    asked = []
+
+    def choose(plain, quick, was=None):
+        P.STATE.unlink(missing_ok=True)
+        if was:
+            P.keep(**{"small/card": was})
+        asked.clear()
+        monkeypatch.setattr(P, "measure", lambda net, way, lib, part, *fewer: (asked.append(bool(fewer)), quick if fewer else 1 if net == "polar" else plain)[1])
+        got = P.choose([("small", "card", "win"), ("polar", "cpu", "win")], ["voice"], lambda f: None, lambda s: None)
+        return got[:2], P.few("small", "card"), P.state().get("small/card") and round(P.state()["small/card"], 6), list(asked)
+    assert choose(0.2, 0.1) == (("small", "card"), True, 0.1, [False, True])
+    assert choose(0.2, 0.1, was=0.3) == (("small", "card"), True, 0.15, [False, True])  # one who had the program already
+    assert choose(0.2, 0.199)[1:3] == (False, 0.2) and choose(0.2, None)[:3] == (("small", "card"), False, 0.2)
+    P.choose([("small", "card", "win")], ["voice"], lambda f: None, lambda s: None)
+    assert asked == [False, True]  # once is enough
+    assert choose(None, 0.1) == (("polar", "cpu"), False, None, [False, False])
+
+    # gives up in the middle of a song: the same network starts again with the graphs it always had
+    monkeypatch.setattr(P, "ways", lambda: [("card", "win"), ("cpu", "win")])
+    monkeypatch.setattr(P, "memory", lambda: 6 * P.GB)
+    monkeypatch.setattr(P, "fitting", lambda todo, parts: (todo, 0))
+    monkeypatch.delenv("OL_NET", raising=False)
+    P.STATE.unlink()
+    P.keep(**{"small/card": 0.1, "few small/card": True})
+    said = []
+
+    def singer(net, way, lib, parts):
+        said.append((net, way, P.few(net, way)))
+
+        def run(x):
+            if said[-1][2]:
+                raise RuntimeError("device removed")
+            return x[None] * 0.5
+        return run
+    monkeypatch.setattr(P, "singer", singer)
+    P.separate(song(tmp_path, 44100, 15), {"index": 0, "sample_rate": "44100"}, 15, ["voice"], tmp_path, lambda *a: None, lambda s: None)
+    assert said == [("small", "card", True), ("small", "card", False)] and not P.few("small", "card")
+
+
+def test_fewer_steps_have_to_sound_the_same(tmp_path, monkeypatch):
+    import numpy as np
+    from loader import separate as P
+    from loader import fission as F
+    sung, off = np.stack([F.trial() * k for k in (0.5, 0.3, 0.2)]), [0]
+    (tmp_path / "trial-fission.json").write_text(json.dumps({"small": {p: P.loud(y).tolist() for p, y in zip(P.PACKS, sung)}}))
+    monkeypatch.setattr(P, "NET", tmp_path)
+    monkeypatch.setattr(P, "HERE", tmp_path)
+
+    def singer(*a):
+        do = lambda x: (sung + off[0] * np.random.RandomState(1).randn(*sung.shape) * sung.std()).astype(np.float32)
+        do.net = type("N", (), {"ready": lambda self, parts: None})()
+        return do
+    monkeypatch.setattr(P, "singer", singer)
+    P.check("small", "card", "lib")
+    off[0] = 0.002
+    P.check("small", "card", "lib", "voice", "few")
+    off[0] = 0.02  # too little for the trial itself to mind
+    P.check("small", "cpu", "lib")
+    with pytest.raises(RuntimeError, match="another sound"):
+        P.check("small", "card", "lib", "voice", "few")
 
 
 @pytest.mark.parametrize("net, rate", [("small", 44100), ("large", 48000)])

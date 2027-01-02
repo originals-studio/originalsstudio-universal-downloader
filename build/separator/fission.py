@@ -64,9 +64,9 @@ def pack(src, weights, out):
 class Net(Graph):
     """What the two networks share. `file` is where the weights lie, `s` the shape of the model."""
 
-    def __init__(self, w, where, half, file, s):
+    def __init__(self, w, where, half, file, s, few=False):
         super().__init__(w, where, half)
-        self.file, self.s = file, s
+        self.file, self.s, self.few = file, s, few
 
     def weight(self, name, turn=False):
         new = name not in self.seen
@@ -84,15 +84,25 @@ class Net(Graph):
 
     def rms(self, x, name, eps):
         y = self.cast(x, TP.FLOAT)  # the squares do not fit in half precision
+        if self.few:
+            y = self.op("SimplifiedLayerNormalization", y, self.const(np.ones(len(self.w[name + ".weight"])), np.float32), axis=-1, epsilon=max(eps, 1e-24), stash_type=1)
+            return self.op("Mul", self.cast(y, self.t), self.weight(name + ".weight"))
         size = self.op("Sqrt", self.op("Add", self.op("ReduceMean", self.op("Mul", y, y), axes=[-1], keepdims=1), self.const(max(eps, 1e-24), np.float32)))
         return self.op("Mul", self.cast(self.op("Div", y, size), self.t), self.weight(name + ".weight"))
 
     def layer(self, x, name=None):
         y = self.cast(x, TP.FLOAT)
+        if self.few and name:
+            n = len(self.w[name + ".weight"])
+            y = self.cast(self.op("LayerNormalization", y, self.const(np.ones(n), np.float32), self.const(np.zeros(n), np.float32), axis=-1, epsilon=1e-5), self.t)
+            return self.op("Add", self.op("Mul", y, self.weight(name + ".weight")), self.weight(name + ".bias"))
         y = self.op("Sub", y, self.op("ReduceMean", y, axes=[-1], keepdims=1))
         size = self.op("Sqrt", self.op("Add", self.op("ReduceMean", self.op("Mul", y, y), axes=[-1], keepdims=1), self.const(1e-5, np.float32)))
         y = self.cast(self.op("Div", y, size), self.t)
         return self.op("Add", self.op("Mul", y, self.weight(name + ".weight")), self.weight(name + ".bias")) if name else y
+
+    def gelu(self, x):
+        return self.op("Gelu", x, domain="com.microsoft") if self.few else super().gelu(x)
 
     def silu(self, x):
         return self.op("Mul", x, self.op("Sigmoid", x))
@@ -130,7 +140,7 @@ class Net(Graph):
         self.nodes[-1].output[0] = name
         g = H.make_graph(self.nodes, "separator", ins, [H.make_empty_tensor_value_info(name)], self.inits)
         g.output[0].type.tensor_type.elem_type = TP.FLOAT
-        m = H.make_model(g, opset_imports=[H.make_opsetid("", 17)], producer_name="Originals Studio")
+        m = H.make_model(g, opset_imports=[H.make_opsetid("", 17), *([H.make_opsetid("com.microsoft", 1)] if self.few else [])], producer_name="Originals Studio")
         m.ir_version = 8
         Path(path).write_bytes(m.SerializeToString())
 
@@ -300,16 +310,21 @@ def main(src, weights, packs, out):
     told = json.loads((packs / "fission.json").read_text())
     (out / "fission.json").write_bytes((packs / "fission.json").read_bytes())
 
-    def graph(file, half):
+    def graph(file, half, few=False):
         raw, where = np.memmap(packs / file, np.uint8, "r"), told["files"][file]
         w = {k: np.frombuffer(raw, np.float16, int(np.prod(size)), at).reshape(size) for k, (at, size) in where.items()}
-        return Net(w, {k: (at, w[k].nbytes) for k, (at, _) in where.items()}, half, file, told["shapes"][file[:5]])
+        return Net(w, {k: (at, w[k].nbytes) for k, (at, _) in where.items()}, half, file, told["shapes"][file[:5]], few)
     encoder(graph("small.bin", True), out / "small-e.onnx")
     separator(graph("small.bin", True), out / "small-s.onnx", 4)
     encoder(graph("small.bin", False), out / "small-e-cpu.onnx")
     separator(graph("small.bin", False), out / "small-s-cpu.onnx", 8)
     encoder(graph("large-e.bin", True), out / "large-e.onnx")
     separator(graph("large-v.bin", True), out / "large-s.onnx", 8)
+    # the same sums said in fewer, larger steps: a fifth quicker on Windows' software card. Each card is asked once whether it agrees (separate.py)
+    encoder(graph("small.bin", True, True), out / "small-e-few.onnx")
+    separator(graph("small.bin", True, True), out / "small-s-few.onnx", 4)
+    encoder(graph("large-e.bin", True, True), out / "large-e-few.onnx")
+    separator(graph("large-v.bin", True, True), out / "large-s-few.onnx", 8)
     for p in sorted([*packs.iterdir(), *out.iterdir()]):
         print(p.name, p.stat().st_size)
 
