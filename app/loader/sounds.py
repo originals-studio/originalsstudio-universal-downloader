@@ -6,7 +6,7 @@ import time
 
 from .paths import DATA
 
-PLACE, MOST, ONE, LAST = DATA / "sounds", 300e6, 30e6, 86400  # bytes in all, bytes of one, seconds
+PLACE, MOST, ONE, LAST = DATA / "sounds", 300e6, 15e6, 86400  # bytes in all, bytes of one, seconds
 
 
 def at(info, f):
