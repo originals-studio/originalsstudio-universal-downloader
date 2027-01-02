@@ -13,7 +13,7 @@ import shutil
 import struct
 import time
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from functools import lru_cache
 from pathlib import Path
 
@@ -26,6 +26,7 @@ RATE, N, FFT, STEP, FRAMES, BINS = 44100, 352800, 2048, 441, 801, 1025
 HEARD = 200 * 1024 * 4  # bytes of what the encoder says, for each of its layers
 SMALL = {"drums": 0, "bass": 1, "voice": 3}  # where the small model's answer holds them
 ORDER = ("voice", "bass", "drums")
+AHEAD = 3  # pieces under way at a time
 QUIET = 10 ** (-60 / 20)  # so far under the song nobody hears it, and looking again does not bring it back
 
 
@@ -209,7 +210,7 @@ class Net:
 
     def __init__(self, here, big, way, open_, turns=1):
         self.big, self.turns, self.way, self.open = big, turns, way, open_
-        self.here, self.nets, self.turn, self.looked = here, {}, None, 1
+        self.here, self.nets, self.turn = here, {}, None
         self.s = told()["shapes"]["large" if big else "small"]
         if big:
             at, size = told()["files"]["large-v.bin"]["s.pass_embedding"]
@@ -249,17 +250,27 @@ class Net:
         m = m.reshape(2, 4, 2, FRAMES, BINS)[:, [SMALL[p] for p in parts]]
         return m[0] + 1j * m[1], z
 
+    def asked(self, z, part, k, heard):
+        """What the big model's network is given for its look number k at these two sounds: the part and the rest."""
+        return {"spectrum": given(z), "turn": self.turn[part][k], "heard": heard}
+
+    def first(self, x):
+        return np.repeat(spectrum(x)[None] / 2, 2, 0)  # the part and the rest: at first each is half of the whole
+
+    def answer(self, m, z, x, part, k):
+        """What one look found: (the two sounds, whether that was the last look)"""
+        m = m.reshape(2, 2, 2, 2, FRAMES, BINS)
+        y = sound(((m[0] + 1j * m[1]) * z[None]).sum(1))
+        y += (x - y.sum(0)) / 2
+        return y, k == self.turns - 1 or part != "voice" and np.sqrt((y[0] ** 2).mean()) < QUIET * np.sqrt((x ** 2).mean())
+
     def one(self, x, part, heard=None):
         """The big model's network for one part, out of x."""
         heard = self.hear(x) if heard is None else heard
-        net = self.net("s", PACKS[part])
-        z = np.repeat(spectrum(x)[None] / 2, 2, 0)  # the part and the rest: at first each is half of the whole
+        net, z = self.net("s", PACKS[part]), self.first(x)
         for k in range(self.turns):
-            self.looked = k + 1
-            m = net({"spectrum": given(z), "turn": self.turn[part][k], "heard": heard}).reshape(2, 2, 2, 2, FRAMES, BINS)
-            y = sound(((m[0] + 1j * m[1]) * z[None]).sum(1))
-            y += (x - y.sum(0)) / 2
-            if k == self.turns - 1 or part != "voice" and np.sqrt((y[0] ** 2).mean()) < QUIET * np.sqrt((x ** 2).mean()):
+            y, last = self.answer(net(self.asked(z, part, k, heard)), z, x, part, k)
+            if last:
                 return y[0]
             z = spectrum(y)
 
@@ -280,39 +291,60 @@ class Net:
         shelf["x", i] holds the pieces, None a silent one; the parts are laid there as [part, i]. told(kind, seconds) after every step."""
         todo = [i for i in range(n) if shelf["x", i] is not None]
 
-        def over(kind, before, ask, after):
-            """The processor readies the next piece and puts the last one away while the card is at work on this one."""
-            with ThreadPoolExecutor(1) as front, ThreadPoolExecutor(1) as back:
-                coming, going, t = front.submit(before, todo[0]) if todo else None, None, time.time()
-                for k, i in enumerate(todo):
-                    ready, coming = coming.result(), front.submit(before, todo[k + 1]) if k + 1 < len(todo) else None
-                    y = ask(ready)
-                    if going:
-                        going.result()
-                    going = back.submit(after, i, ready, y)
-                    told(kind, (time.time() - t) * (self.turns / self.looked if kind else 1))  # as long as all its looks would take
-                    t = time.time()
-                if going:
-                    going.result()
+        def over(kind, net, before, after):
+            """The card never waits: while it is at work on one piece, the processor puts others away and readies the next.
+            before(i) and after(i, what before or after gave beside the question, the answer) give (i, question, more), or nothing when a piece is done."""
+            more, gaps, t = iter(todo), [], time.time()
+            with ThreadPoolExecutor(2) as hands:
+                under = {hands.submit(before, i) for _, i in zip(range(AHEAD), more)}
+                while under:
+                    for x in wait(under, return_when=FIRST_COMPLETED)[0]:
+                        under.discard(x)
+                        if (ready := x.result()) is None:  # as long as all its looks take
+                            told(kind, float(np.mean(gaps[-3 * self.turns:])) * (self.turns if kind else 1))
+                            if (i := next(more, None)) is not None:
+                                under.add(hands.submit(before, i))
+                            continue
+                        i, question, *rest = ready
+                        y = net(question)
+                        gaps.append(time.time() - t)
+                        t = time.time()
+                        under.add(hands.submit(after, i, rest, y))
+
+        def keep(i, _, y):
+            shelf["heard", i] = y
         self.leave()
-        over(0, lambda i: {"mel": mel(shelf["x", i])}, self.net("e", "large-e.bin" if self.big else "small.bin"), lambda i, _, y: shelf.__setitem__(("heard", i), y))
+        over(0, self.net("e", "large-e.bin" if self.big else "small.bin"), lambda i: (i, {"mel": mel(shelf["x", i])}), keep)
         for group in [[p] for p in parts] if self.big else [parts]:
             self.leave()
             if self.big:
-                def put(i, _, y):
-                    shelf[group[0], i] = y
-                over(1, lambda i: (shelf["x", i], group[0], shelf["heard", i]), lambda d: self.one(*d), put)
+                part = group[0]
+
+                def begin(i, part=part):
+                    x, heard = shelf["x", i], shelf["heard", i]
+                    z = self.first(x)
+                    return i, self.asked(z, part, 0, heard), z, x, heard, 0
+
+                def look(i, rest, m, part=part):
+                    z, x, heard, k = rest
+                    y, last = self.answer(m, z, x, part, k)
+                    if last:
+                        shelf[part, i] = y[0]
+                        return None
+                    z = spectrum(y)
+                    return i, self.asked(z, part, k + 1, heard), z, x, heard, k + 1
+                over(1, self.net("s", PACKS[part]), begin, look)
                 continue
 
             def before(i):
                 z = spectrum(shelf["x", i])
-                return {"spectrum": given(z[None]), "heard": shelf["heard", i]}, z
+                return i, {"spectrum": given(z[None]), "heard": shelf["heard", i]}, z
 
-            def after(i, ready, m):
+            def after(i, rest, m):
                 m = m.reshape(2, 4, 2, FRAMES, BINS)[:, [SMALL[p] for p in parts]]
-                for p, y in zip(parts, sound((m[0] + 1j * m[1]) * ready[1])):
+                for p, y in zip(parts, sound((m[0] + 1j * m[1]) * rest[0])):
                     shelf[p, i] = y
-            over(1, before, lambda ready: self.net("s", "small.bin")(ready[0]), after)
+            over(1, self.net("s", "small.bin"), before, after)
         for i in todo:
             shelf.take("heard", i)
 

@@ -39,11 +39,24 @@ def alone():
 _job = None
 
 
+def full_speed(p):
+    """Windows 11 saves power on what has no window of its own, by giving it the slow cores. Not on this process: somebody waits for it."""
+    if WIN:
+        import ctypes
+        try:
+            k, how = ctypes.WinDLL("kernel32"), (ctypes.c_uint32 * 3)(1, 1, 0)  # PROCESS_POWER_THROTTLING_STATE: version, execution speed, off
+            k.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+            k.SetProcessInformation(int(p._handle), 4, how, 12)
+        except Exception:  # Windows 10 of before 2017
+            pass
+
+
 def tie(p):
     """Workers, and what they start, end with this program even when it is killed. (Windows; elsewhere the worker looks after that itself.)"""
     global _job
     if not WIN:
         return p
+    full_speed(p)
     import ctypes
     from ctypes import wintypes as w
     k = ctypes.WinDLL("kernel32")

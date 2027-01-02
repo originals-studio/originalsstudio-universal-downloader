@@ -536,6 +536,43 @@ def test_every_part_of_a_song(tmp_path, monkeypatch, best):
         assert y.shape == x.shape and np.abs(y - x * part)[50:-50].max() < 0.004
 
 
+def test_parts_found_once_are_not_looked_for_again(tmp_path, monkeypatch):
+    """Other parts, another kind of file, another loudness: the same sound to the bit, and only what is new costs time."""
+    monkeypatch.setenv("OL_NET", "0.3")
+    src, files = song(tmp_path, 48000, 31), {}
+    for home, asks in (("a", ["drums+music", "bass+other+voice"]), ("b", ["bass+other+voice"])):
+        monkeypatch.setenv("OL_HOME", str(tmp_path / home))
+        for k, stem in enumerate(asks):
+            r = make(tmp_path / f"{home}{k}", src, {"format": "wav", "stem": stem, "depth": 32})
+            files[home + str(k)], said = {f.name: f.read_bytes() for f in (tmp_path / f"{home}{k}/out").iterdir()}, r["log"]
+            assert ("voice+drums known already" in said) is (home + str(k) == "a1"), said
+    assert files["a1"] == files["b0"] and len(files["a1"]) == 3
+    kept = sorted(x.name.split("-")[1] for x in (tmp_path / "a/data/kept").iterdir())
+    assert kept == ["bass", "drums", "voice"]
+    monkeypatch.setenv("OL_NET", "0.4")  # another network answers for itself
+    assert "known already" not in make(tmp_path / "c", src, {"format": "wav", "stem": "voice"})["log"]
+    monkeypatch.setenv("OL_NET", "0.3")
+    assert "known already" not in make(tmp_path / "d", src, {"format": "wav", "stem": "voice"}, section=[2, 20])["log"]
+
+
+def test_what_is_kept_has_a_limit(tmp_path, monkeypatch):
+    from loader import separate, sounds
+    for what, limit in ((separate.Kept, "MOST"), (sounds, "MOST")):
+        d = tmp_path / what.__name__
+        d.mkdir()
+        monkeypatch.setattr(what, "PLACE", d)
+        monkeypatch.setattr(what, limit, 250)
+        for i, age in enumerate((0, 100, 200, 90000)):
+            (d / str(i)).write_bytes(b"x" * 100)
+            os.utime(d / str(i), (time.time() - age,) * 2)
+        what.tidy()
+        assert sorted(x.name for x in d.iterdir()) == ["0", "1"]
+        monkeypatch.setattr(what, limit, 1e9)
+        os.utime(d / "1", (1, 1))
+        what.tidy()
+        assert [x.name for x in d.iterdir()] == ["0"]
+
+
 def test_separator_answers_without_its_engine():
     from loader import separate as P
     said = P.about()
@@ -697,7 +734,7 @@ def test_one_network_in_memory_at_a_time(tmp_path, monkeypatch, net, rate):
         to = tmp_path / f"{k}"
         to.mkdir()
         n = F.Net.__new__(F.Net)
-        n.big, n.turns, n.looked, n.way, n.open, n.nets, n.here = net == "large", 2 if net == "large" else 1, 1, "cpu", Graph, {}, None
+        n.big, n.turns, n.way, n.open, n.nets, n.here = net == "large", 2 if net == "large" else 1, "cpu", Graph, {}, None
         n.turn = {p: np.zeros((2, 1, 1, 1), np.float32) for p in P.PACKS}
         do = lambda x: n.sing(x, ["voice", "bass"])
         do.net = n

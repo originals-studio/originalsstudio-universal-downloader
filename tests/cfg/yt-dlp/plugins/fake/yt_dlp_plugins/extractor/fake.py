@@ -48,6 +48,8 @@ class FakeTubeIE(InfoExtractor):
         if i.startswith(('beat', 'song')):
             fmts = [{'format_id': '251', 'url': f'{b}/beat.webm', 'ext': 'webm', 'vcodec': 'none', 'acodec': 'opus', 'abr': 130},
                     {'format_id': '140', 'url': f'{b}/beat.m4a', 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a.40.2', 'abr': 129}]
+            if i == 'beat-sized':  # as YouTube does: it says how large each stream is
+                fmts = [{**f, 'filesize': os.path.getsize(os.path.join(os.environ.get('OL_MEDIA', '/tmp/ol-media'), f['url'].split('/')[-1]))} for f in fmts]
         if i == 'noh264':
             fmts = [f for f in fmts if f['format_id'] in ('313', '251')]
         if i.startswith('reel'):  # a picture that must be made anew, large enough to come in parts: slowly, or breaking off

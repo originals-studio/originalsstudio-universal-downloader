@@ -26,6 +26,7 @@ from onnx import helper as H
 BANDS = [2] * 24 + [4] * 12 + [12] * 8 + [24] * 8 + [48] * 8 + [128, 129]
 T, D, HEADS, HD, DEPTH = 1151, 256, 8, 64, 12
 SPLIT = 8                                   # the attention over time runs in parts, or it wants gigabytes
+AT_ONCE = {62: 1, 1151: 24}                 # a processor takes each block a few rows at a time, over time and over the bands: what it works on then stays close at hand
 
 
 class Names(dict):
@@ -71,6 +72,7 @@ class Graph:
     def __init__(self, weights, where, half):
         self.w, self.where, self.half = weights, where, half
         self.nodes, self.inits, self.n = [], [], 0
+        self.top = self.nodes
         self.t = TP.FLOAT16 if half else TP.FLOAT
         self.seen = {}
 
@@ -79,6 +81,14 @@ class Graph:
         outs = [f"v{self.n}_{i}" for i in range(out)]
         self.nodes.append(H.make_node(kind, list(ins), outs, name=f"{kind}{self.n}", **attrs))
         return outs[0] if out == 1 else outs
+
+    def above(self, do):
+        """Worked out once, outside of the block that is gone through again and again."""
+        here, self.nodes = self.nodes, self.top
+        try:
+            return do()
+        finally:
+            self.nodes = here
 
     def const(self, a, dtype=None):
         a = np.asarray(a)
@@ -101,11 +111,11 @@ class Graph:
             for k, v in (("location", "weights.ckpt"), ("offset", at), ("length", size)):
                 e = t.external_data.add(); e.key, e.value = k, str(v)
             self.inits.append(t)
-            self.seen[name] = name if self.half else self.op("Cast", name, to=TP.FLOAT)
+            self.seen[name] = name if self.half else self.above(lambda: self.op("Cast", name, to=TP.FLOAT))
         x = self.seen[name]
         if turn:
             if (name, "t") not in self.seen:
-                self.seen[(name, "t")] = self.op("Transpose", x, perm=[1, 0])
+                self.seen[(name, "t")] = self.above(lambda: self.op("Transpose", x, perm=[1, 0]))
             x = self.seen[(name, "t")]
         return x
 
@@ -137,7 +147,10 @@ class Graph:
         return [self.cast(x, self.t) for x in (c, s, kc, ks)]
 
     def polar(self, x, c, s):
-        x = self.op("Softplus", x)
+        if self.half:
+            x = self.op("Softplus", x)
+        else:  # the same said in steps of which the processor does many numbers at a time
+            x = self.op("Add", self.op("Relu", x), self.op("Log", self.op("Add", self.op("Exp", self.op("Neg", self.op("Abs", x))), self.const(1.))))
         return self.op("Concat", self.op("Mul", x, c), self.op("Mul", x, s), axis=-1)
 
     def attend(self, x, p, batch, n, parts):
@@ -145,7 +158,7 @@ class Graph:
         qkv = self.op("Reshape", self.linear(x, p + ".0.to_qkv"), self.const([batch, n, 3 * HEADS, HD]))
         qkv = self.op("Transpose", qkv, perm=[0, 2, 1, 3])
         q, k, v = self.op("Split", qkv, self.const([HEADS] * 3), out=3, axis=1)
-        qc, qs, kc, ks = self.turns(p + ".0.pope_embed.bias", n)
+        qc, qs, kc, ks = self.above(lambda: self.turns(p + ".0.pope_embed.bias", n))
         q = self.op("Mul", self.polar(q, qc, qs), self.const(HD ** -.5))
         k = self.op("Transpose", self.polar(k, kc, ks), perm=[0, 1, 3, 2])
 
@@ -167,6 +180,22 @@ class Graph:
         return self.op("Mul", self.op("Mul", x, self.op("Add", y, self.const(1.))), self.const(.5))
 
     def block(self, x, p, batch, n, parts=1):
+        if self.half:
+            return self.whole(x, p, batch, n, parts)
+        few = AT_ONCE[batch]
+        more = -batch % few  # rows of nothing, to make it come out even
+        if more:
+            x = self.op("Concat", x, self.const(np.zeros((more, n, D), np.float32)), axis=0)
+        y = self.op("Reshape", x, self.const([-1, few, n, D]))
+        self.nodes, self.n = [], self.n + 1
+        some = f"some{self.n}"
+        out = self.whole(some, p, few, n)
+        body = H.make_graph(self.nodes, "block", [H.make_tensor_value_info(some, self.t, [few, n, D])], [H.make_tensor_value_info(out, self.t, [few, n, D])])
+        self.nodes = self.top
+        y = self.op("Reshape", self.op("Scan", y, body=body, num_scan_inputs=1), self.const([-1, n, D]))
+        return self.op("Slice", y, self.const([0]), self.const([batch]), self.const([0])) if more else y
+
+    def whole(self, x, p, batch, n, parts=1):
         x = self.op("Add", x, self.attend(x, p + ".layers.0", batch, n, parts))
         y = self.gelu(self.linear(self.norm(x, p + ".layers.0.1.net.0.gamma", D), p + ".layers.0.1.net.1"))
         x = self.op("Add", x, self.linear(y, p + ".layers.0.1.net.4"))

@@ -430,6 +430,7 @@ def make(req):
         raise E.UserError("disk", "พื้นที่ดิสก์เหลือไม่ถึง 300 MB ลบไฟล์หรือเปลี่ยนโฟลเดอร์ปลายทาง แล้วกดลองใหม่")
     from . import separate as S
     S.early(S.wanted(spec) if fmt["kind"] == "audio" else [], spec.get("best"))
+    S.warm(S.wanted(spec) if fmt["kind"] == "audio" else [], spec.get("best"))
     E.emit(ev="stage", stage="prepare")
     infos = [probe_full(s) for s in srcs]
     if spec.get("lut"):
@@ -524,7 +525,7 @@ def single(src, info, item, spec, fmt, tmp, gpu, on, warnings, exact=0):
 
     out, mb = tmp / f"out.{ext}", float(spec.get("mb") or 0) if spec.get("size") == "mb" else 0
     if fmt["kind"] == "audio":
-        takes, outs = [(None, src, pre, a)], []
+        takes = [(None, src, pre, a)]
         from . import separate as S
         if parts := S.wanted(spec):
             made = S.separate(src, a, dur, parts, tmp, lambda p, left: E.emit(ev="progress", pct=round(p, 1), eta=round(left), rate=""), lambda s: E.emit(ev="stage", stage=s), loop.around(sec, dur) if round_ else sec, spec.get("best"), warnings)
@@ -537,13 +538,15 @@ def single(src, info, item, spec, fmt, tmp, gpu, on, warnings, exact=0):
             cuts = [(w, loop.cut(f, x, at, round_[0], bpm, change, speed, tmp / (w or "") / "loop.wav")) for w, f, _, x in takes]
             takes, sec = [(w, p, [], E.stream(E.ffprobe(p), "audio")) for w, p in cuts], None
             change.clear()
-        for word, file, pre, a in takes:
+        pic = cover(info)
+
+        def one(_, take, on):
+            word, file, pre, a = take
             all_ = change + even_out(file, pre, a)
             aspec = {**spec, "depth": spec.get("depth") or (24 if word or round_ else natural_depth(a, spec, all_))}
             if mb and spec["format"] in ("mp3", "m4a", "opus"):
                 aspec["abit"] = max(32, min(320, int(mb * 8000 * 0.97 / max(1, total)) // 8 * 8))
             args, also = ["-map", f"0:{a['index']}"], ["-i", src, "-map_metadata", "1"] if word or round_ else []  # what the file says about itself stands in the original
-            pic = cover(info)
             if pic and ext in ("mp3", "m4a", "flac"):
                 args += ["-map", f"{int(bool(word or round_))}:{pic['index']}", "-c:v", "copy", "-disposition:v:0", "attached_pic"]
             args += sound(F.amode(spec), a, aspec, ext, sec, all_)
@@ -560,8 +563,8 @@ def single(src, info, item, spec, fmt, tmp, gpu, on, warnings, exact=0):
                     sys.stderr.write(f"song tags: {e!r}\n")
             if round_ and ext == "wav":
                 loop.sign(out, round_[0], bpm, k)
-            outs.append((out, word))
-        return outs, ext, extra
+            return out, word
+        return E.beside(one, takes, on), ext, extra
     change += even_out(src, pre, a)
 
     w, h = shown_size(v)

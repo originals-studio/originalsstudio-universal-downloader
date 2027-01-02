@@ -16,7 +16,7 @@ from pathlib import Path
 from socketserver import TCPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, frame, local, marks, osutil, separate, shots
+from . import __version__, frame, local, marks, osutil, separate, shots, sounds
 from .engine import clean_name
 from .jobs import Bus, Manager, Pool, talk
 from .login import ASKS, Login, site
@@ -99,6 +99,8 @@ class App:
         for p in local.THUMBS.glob("*.jpg"):
             if p.stem.split(".")[0] not in keep:
                 p.unlink(missing_ok=True)
+        separate.Kept.tidy()
+        sounds.tidy()
 
     def local(self, paths):
         """What is in these files, in the order given. Those that cannot be read say why."""

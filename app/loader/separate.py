@@ -8,6 +8,7 @@ The other instruments are what all three leave, so voice, bass, drums and others
 What a computer needs is fetched the first time and kept. Each way is tried against a known answer before it gets a song.
 """
 import ctypes
+import hashlib
 import json
 import os
 import platform
@@ -15,6 +16,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 from contextlib import contextmanager
@@ -450,6 +452,21 @@ def alone(waiting):
         f.close()
 
 
+def warm(parts, best=False):
+    """Reads the weights through while the song is still on its way: out of the drive's own memory the networks open in a moment."""
+    def read():
+        try:
+            net = plan(parts, best)[0][0]
+            for name in files(net, parts):
+                with open(HERE / name, "rb", 0) as f:
+                    while f.read(1 << 24):
+                        pass
+        except Exception:  # not fetched yet, or not for this computer
+            pass
+    if parts and not os.environ.get("OL_NET"):
+        threading.Thread(target=read, daemon=True).start()
+
+
 def gently():
     """Other programs go first."""
     try:
@@ -479,11 +496,17 @@ def opened(graph, way):
         want = [("DmlExecutionProvider", {"performance_preference": "high_performance", "device_filter": "gpu"})]
     else:
         r.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")  # hand it back after each piece
+        o.add_session_config_entry("session.dynamic_block_base", "4")  # the cores share the work in small bites: where some are slower, none waits for them
         want = ["CPUExecutionProvider"]
     s = ort.InferenceSession(str(graph), o, providers=want)
     if way == "card" and s.get_providers()[0] != "DmlExecutionProvider":
         raise RuntimeError("no graphics card for this")
     return lambda x: s.run(None, x, r)[0]
+
+
+def looks(net, way):
+    """How often this network looks at each piece here."""
+    return turns(state().get(f"{net}/{way}")) if net == "large" else 1
 
 
 def singer(net, way, lib, parts=("voice",)):
@@ -497,7 +520,7 @@ def singer(net, way, lib, parts=("voice",)):
     from . import fission
     if str(lib) not in sys.path:
         sys.path.insert(0, str(lib))
-    n = fission.Net(HERE, net == "large", way, lambda g: opened(g, way), turns(state().get(f"{net}/{way}")) if net == "large" else 1)
+    n = fission.Net(HERE, net == "large", way, lambda g: opened(g, way), looks(net, way))
 
     def do(x):
         return n.sing(x, list(parts))
@@ -702,12 +725,22 @@ def separate(src, stream, seconds, parts, tmp, on, note, section=None, best=Fals
     except NotHere as e:
         raise UserError("old", f"เครื่องนี้แยกเสียงไม่ได้ {e}") from e
     need, tmp = heard(parts), Path(tmp)
+
+    def again(net, way, lib):
+        """Only what is not known of this song yet is looked for."""
+        try:
+            kept = Kept(src, stream, section, [net, looks(net, way)], seconds, need)
+        except OSError as e:  # a convenience, never a reason to stop
+            sys.stderr.write(f"separator: nothing is kept: {e!r}\n")
+            kept = None
+        todo = [p for p in need if not (kept and kept.has(p))]
+        return _separate(singer(net, way, lib, todo) if todo else None, net, way, src, stream, seconds, parts, tmp, on, section, kept)
     with alone(lambda: note("line")):
         gently()
         settle()
         if os.environ.get("OL_NET"):  # the tests: a network that hears the same share of everything everywhere
             net = "large" if best else "polar" if need == ["voice"] else "small"
-            return _separate(singer(net, "test", None, need), net, "test", src, stream, seconds, parts, tmp, on, section)
+            return again(net, "test", None)
         todo = plan(parts, best)
         while True:
             fit, need_free = fitting(todo, parts)
@@ -741,7 +774,7 @@ def separate(src, stream, seconds, parts, tmp, on, note, section=None, best=Fals
                 best = False
             note("stems")
             try:
-                return _separate(singer(net, way, lib, need), net, way, src, stream, seconds, parts, tmp, on, section)
+                return again(net, way, lib)
             except Exception as e:
                 if isinstance(e, OSError) and e.errno == 28 or way == "cpu":
                     raise
@@ -767,6 +800,72 @@ def weighs():
         return f"most {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (GB if MAC else GB / 1024):.2f} GB"
     except Exception as e:
         return repr(e)
+
+
+class Kept:
+    """What the networks found in the last songs, for a day: the same song for another part, or as another kind of file, is there at once."""
+    PLACE, MOST, LAST = DATA / "kept", 1.5 * GB, 86400
+
+    def __init__(self, src, stream, section, net, seconds, parts):
+        size, mark = os.path.getsize(src), hashlib.sha256()
+        with open(src, "rb") as f:
+            while chunk := f.read(1 << 22):
+                mark.update(chunk)
+                if f.tell() > 1 << 28:  # a whole film: its beginning, its size and its hour say enough
+                    mark.update(f"{src} {size} {os.stat(src).st_mtime_ns}".encode())
+                    break
+        ffmpeg = os.stat(shutil.which(tool("ffmpeg")) or tool("ffmpeg"))
+        mark.update(json.dumps([stream["index"], stream.get("sample_rate"), section, net, PIECES[net[0]], [WEIGHTS[f][0] for f in files(net[0], ["voice", "bass", "drums"])],
+                                ffmpeg.st_size, os.environ.get("OL_NET")]).encode())
+        self.key, self.new = mark.hexdigest()[:32], {}
+        self.tidy()
+        each = seconds * max(RATE, int(stream.get("sample_rate") or RATE)) * 8
+        self.room = each * len(parts) < self.MOST and shutil.disk_usage(DATA).free > 5 * GB
+
+    def at(self, part):
+        return self.PLACE / f"{self.key}-{part}"
+
+    def has(self, part):
+        return self.at(part).exists()
+
+    def write(self, part, x):
+        if not self.room:
+            return
+        try:
+            if part not in self.new:
+                self.PLACE.mkdir(parents=True, exist_ok=True)
+                self.new[part] = open(f"{self.at(part)}.new", "wb")
+            self.new[part].write(np.ascontiguousarray(x.T).astype("<f4").tobytes())
+        except OSError:  # no room: the song itself matters more
+            self.room = False
+
+    def close(self, good):
+        for part, f in self.new.items():
+            try:
+                f.close()
+                if good and self.room:
+                    os.replace(f.name, self.at(part))
+                else:
+                    os.unlink(f.name)
+            except OSError:
+                pass
+        self.new = {}
+        self.tidy()
+
+    @classmethod
+    def tidy(cls):
+        try:
+            have = sorted(((f.stat(), f) for f in cls.PLACE.iterdir()), key=lambda x: -x[0].st_mtime)
+        except OSError:
+            return
+        size = 0
+        for st, f in have:
+            size += st.st_size
+            if size > cls.MOST or time.time() - st.st_mtime > cls.LAST:
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
 
 
 BUNDLE = 40  # so many pieces are on the drive at a time: four and a half minutes of a song
@@ -805,17 +904,19 @@ class Clock:
             self.on(min(99.5, self.most), left)
 
 
-def _separate(do, net, way, src, stream, seconds, parts, tmp, on, section):
+def _separate(do, net, way, src, stream, seconds, parts, tmp, on, section, kept=None):
     block, step, lead, fade = PIECES[net]  # closer together is slower and no better: tried on songs whose parts are known
     rate = int(stream.get("sample_rate") or RATE)
     if rate % 5 or rate > 192000 or rate < 8000:
         rate = RATE
     pieces = max(1, int(np.ceil((seconds - fade) / step)))
     size, hop, lead, fade = round(block * rate), round(step * rate), round(lead * rate), round(fade * rate)
-    up, need = np.linspace(0, 1, fade, dtype=np.float32), heard(parts)
+    up, all_need = np.linspace(0, 1, fade, dtype=np.float32), heard(parts)
+    old = {p: open(kept.at(p), "rb") for p in all_need if kept and kept.has(p)}
+    need = [p for p in all_need if p not in old]  # for the networks
     nets = getattr(do, "net", None)
     many, shelf = bundle(net, size, need, tmp) if nets else 0, None
-    of_part = len(need) * nets.turns if nets and net == "large" else 1  # the pace is kept for one part and one look
+    of_part = max(1, len(need)) * nets.turns if nets and net == "large" else 1  # the pace is kept for one part and one look
     cut = ["-ss", f"{section[0]:.3f}", "-t", f"{section[1] - section[0]:.3f}"] if section else []
     p = subprocess.Popen([tool("ffmpeg"), "-v", "error", "-nostdin", *cut, "-i", str(src), "-map", f"0:{stream['index']}", "-ac", "2", "-ar", str(rate), "-f", "f32le", "-"],
                          stdout=subprocess.PIPE, stderr=sys.stderr, stdin=subprocess.DEVNULL, **NO_WINDOW)
@@ -859,7 +960,7 @@ def _separate(do, net, way, src, stream, seconds, parts, tmp, on, section):
         most = 0
         for k, (x, end) in enumerate(windows(), 1):
             t = time.time()
-            if silent(x):
+            if not need or silent(x):
                 v = nothing(x)
             else:
                 v = whole(do(resize(x, round(block * RATE))))
@@ -895,16 +996,27 @@ def _separate(do, net, way, src, stream, seconds, parts, tmp, on, section):
             shelf.clear()
         took.extend([sum(e * s for e, s in zip(each, clock.paces()))] * len(clock.took[1]))
 
-    before = None
+    before, good = None, False
     try:
         for x, v, end in in_bundles() if many else one_by_one():
             if before is not None:
                 v[..., lead:lead + fade] = before * (1 - up) + v[..., lead:lead + fade] * up
             stop = lead + hop if end is None else end
             before = v[..., lead + hop:lead + hop + fade].copy()
+            x, found = x[:, lead:stop], dict(zip(need, v[..., lead:stop]))
+            for part, y in found.items():
+                if kept:
+                    kept.write(part, y)
+            for part, f in old.items():
+                found[part] = np.frombuffer(f.read(8 * x.shape[1]), "<f4").reshape(-1, 2).T
             for name, w in out.items():
-                w.write((x - v[0] if name == "music" else x - v.sum(0) if name == "other" else v[need.index(name)])[:, lead:stop])
+                w.write(x - found["voice"] if name == "music" else x - sum(found[p] for p in all_need) if name == "other" else found[name])
+        good = True
     finally:
+        for f in old.values():
+            f.close()
+        if kept:
+            kept.close(good)
         p.stdout.close()
         if p.poll() is None:
             p.kill()
@@ -912,7 +1024,7 @@ def _separate(do, net, way, src, stream, seconds, parts, tmp, on, section):
             w.close()
         if shelf:
             shelf.clear()
-    sys.stderr.write(f"separator: {net} on {way}, {many or 'no'} pieces at a time, memory {weighs()}\n")
+    sys.stderr.write(f"separator: {net} on {way}, {many or 'no'} pieces at a time, {'+'.join(old) + ' known already, ' if old else ''}memory {weighs()}\n")
     if len(took) > 1 and way != "test":
         keep(**{f"{net}/{way}": float(np.median(took)) / step / of_part})
     peak = max(w.peak for w in out.values())

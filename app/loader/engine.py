@@ -23,8 +23,9 @@ from pathlib import Path
 from . import apple as A
 from . import formats as F
 from . import login as L
-from . import loop, marks
+from . import loop, marks, sounds
 from . import song as M
+from .osutil import full_speed
 from .paths import BACKUP_ENGINE, CACHE, DATA, WIN, tool
 
 _out = None
@@ -415,12 +416,15 @@ def headers_for(y, f):
 
 
 def wave_source(y, info):
-    """The lightest stream with sound. None when reading it would cost a real download."""
+    """The stream a download of the sound would take, when it is small: it is kept for that. Otherwise the lightest with sound, and None when that too is a real download."""
     dur = info.get("duration") or 0
     fs = [f for f in F.usable(info.get("formats") or []) if F.has_a(f) and F.direct(f)]
     if not fs or not 0 < dur <= 10800:
         return None
     main = max(f.get("language_preference") or -1 for f in fs)
+    best = F.pick(info.get("formats") or [], {"format": "wav"})[0]  # what a download of the sound takes
+    if F.direct(best) and not F.has_v(best) and sounds.at(info, best):
+        return {"url": best["url"], "duration": dur, "headers": headers_for(y, best), "from": best.get("available_at") or 0, "size": best["filesize"], "keep": str(sounds.at(info, best))}
     f = min((f for f in fs if (f.get("language_preference") or -1) == main), key=lambda f: (F.has_v(f), f.get("tbr") or f.get("abr") or 9e9))
     size = f.get("filesize") or f.get("filesize_approx") or (f.get("tbr") or f.get("abr") or 0) * 125 * dur
     return {"url": f["url"], "duration": dur, "headers": headers_for(y, f), "from": f.get("available_at") or 0} if size <= 45e6 else None
@@ -481,21 +485,30 @@ def until(*fs):
 
 
 def fetch(ytdlp, src, dest, on=lambda p: None):
-    """The light stream in pieces: sites slow down one long request."""
+    """A small stream in pieces, a few side by side: sites slow down one long request."""
     from yt_dlp.networking import Request
-    step, at, total, most = 2_000_000, 0, None, int(src.get("most") or 45_000_000)
+    step, most, dest = 2_000_000, int(src.get("most") or 45_000_000), Path(dest)
+    if src.get("keep") and os.path.exists(src["keep"]):
+        return shutil.copyfile(src["keep"], dest)
     until({"available_at": src.get("from")})
     with ytdlp.YoutubeDL({"logger": Log(), "quiet": True, "socket_timeout": 20}) as y, open(dest, "wb") as f:
-        while total is None or at < total:
+        def piece(at):
             r = y.urlopen(Request(src["url"], headers={**src["headers"], "Range": f"bytes={at}-{at + step - 1}"}))
-            data = r.read(most)
-            f.write(data)
-            at += len(data)
-            m = re.search(r"/(\d+)$", r.headers.get("Content-Range") or "")
-            total = int(m[1]) if m and r.status == 206 else at
-            on(at / max(1, total) * 100)
-            if not data or at > most:
-                break
+            return r.read(most), r
+        data, r = piece(0)
+        f.write(data)
+        m = re.search(r"/(\d+)$", r.headers.get("Content-Range") or "")
+        total, at = int(m[1]) if m and r.status == 206 else len(data), len(data)
+        on(at / max(1, total) * 100)
+        with ThreadPoolExecutor(4) as pool:
+            for data, _ in pool.map(piece, range(at, min(total, most), step)) if at == step else ():
+                f.write(data)
+                at += len(data)
+                on(at / max(1, total) * 100)
+    if at < min(total, most):
+        raise OSError("the sound did not come whole")
+    if src.get("keep"):
+        sounds.keep(dest, Path(src["keep"]), src["size"])
 
 
 def look_through(ytdlp, req):
@@ -621,6 +634,7 @@ def run_ffmpeg(args, total, on_pct, cwd=None):
     sys.stderr.write("ffmpeg " + " ".join(shown) + "\n")
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                          encoding="utf-8", errors="replace", cwd=cwd, **NO_WINDOW)
+    full_speed(p)
     tail, last, speed, beat, over = [], 0, "", [time.time()], threading.Event()
 
     def watch():  # a graphics driver that hangs would otherwise hold its place in the queue for ever
@@ -653,6 +667,21 @@ def run_ffmpeg(args, total, on_pct, cwd=None):
     over.set()
     if bad:
         raise RuntimeError("ffmpeg: " + " | ".join(tail[-6:]))
+
+
+def beside(make, todo, on_pct):
+    """Files of sound made at the same time, as each of them uses one core: make(i, x, on) for every x. What they gave, in their order."""
+    part = [0] * len(todo)
+
+    def one(i, x):
+        def on(p, s=""):
+            part[i] = p
+            on_pct(sum(part) / len(part), s)
+        made = make(i, x, on)
+        part[i] = 100
+        return made
+    with ThreadPoolExecutor(max(1, min(6, (os.cpu_count() or 2) - 1))) as pool:
+        return list(pool.map(one, range(len(part)), todo))
 
 
 def pace():
@@ -1219,9 +1248,15 @@ def begin(y, info, picks, cfg):
     for f in picks:
         f = {**f, "http_headers": y._calc_headers({**base, **f}, load_cookies=True)}
         name = y.prepare_filename({**base, **f})
-        todo.append((name, {**base, **(ranges(y, f, int(cfg.get("threads") or 8)) or f)}))
+        todo.append((name, {**base, **f} if sounds.has(info, f) else {**base, **(ranges(y, f, int(cfg.get("threads") or 8)) or f)}))
 
     def one(name, d):
+        here = sounds.has(info, d)
+        if here:  # came in while the clip was looked at
+            shutil.copyfile(here, name)
+            for hook in y.params.get("progress_hooks") or []:
+                hook({"status": "finished", "info_dict": d})
+            return name
         ok = y.dl(name, d)
         if not (ok[0] if isinstance(ok, tuple) else ok) or not os.path.exists(name):
             raise RuntimeError(f"{d.get('format_id')} did not arrive")
@@ -1349,6 +1384,7 @@ def download(ytdlp, req):
         raise UserError("disk", "พื้นที่ดิสก์เหลือไม่ถึง 300 MB\nลบไฟล์หรือเปลี่ยนโฟลเดอร์ปลายทาง แล้วกดลองใหม่")
     from . import separate as S
     S.early(S.wanted(spec) if fmt["kind"] == "audio" else [], spec.get("best"))
+    S.warm(S.wanted(spec) if fmt["kind"] == "audio" else [], spec.get("best"))
     files, warnings = [], []
     emit(ev="stage", stage="prepare")
 
@@ -1569,29 +1605,42 @@ def download(ytdlp, req):
                 change, chapters, dur = None, [], int(want["loop"]) * 240 / know["bpm"]
             emit(ev="stage", stage="convert")
             cover = cover.result() if cover else None
-        whole, title = stem, meta["title"]
-        for word, srcs, section in takes if not done else ():
-            if word:
-                stem, meta, out = f"{first} ({word}){whole[len(first):]}", {**meta, "title": f"{title} ({word})"}, tmp / word / f"out.{ext}"
-                out.parent.mkdir(exist_ok=True)
-            if split and fmt["kind"] == "audio":  # sound uses one core per file, so make several at once
-                part = [0] * len(chapters)
+        whole = stem
+        if done:
+            takes = []
+        if fmt["kind"] == "audio" and split:
+            for word, srcs, section in takes:
+                here, title = tmp / (word or ""), f"{first} ({word}){whole[len(first):]}" if word else whole
 
-                def one(i, c):
-                    def on(p, s=""):
-                        part[i] = p
-                        on_pct(sum(part) / len(part), s)
-                    p = out.parent / f"part-{i}" / out.name
-                    p.parent.mkdir(exist_ok=True)
+                def one(i, c, on):
+                    p = here / f"part-{i}" / out.name
+                    p.parent.mkdir(parents=True, exist_ok=True)
                     convert(srcs, spec, p, section=[c["start"], c["end"]], cover=cover, on_pct=on,
                             meta={**meta, "title": c["title"], "album": info.get("title"), "track": f"{i + 1}/{len(chapters)}"})
-                    part[i] = 100
                     return p
-                with ThreadPoolExecutor(max(1, min(6, (os.cpu_count() or 2) - 1))) as pool:
-                    made = list(pool.map(one, range(len(chapters)), chapters))
-                for i, (p, c) in enumerate(zip(made, chapters), 1):
-                    finish(p, clean_name(f"{i:02d} - {c['title']}"), sub=stem, ext=ext)
-            elif split:
+                for i, (p, c) in enumerate(zip(beside(one, chapters, on_pct), chapters), 1):
+                    finish(p, clean_name(f"{i:02d} - {c['title']}"), sub=title, ext=ext)
+        elif fmt["kind"] == "audio":
+            def one(_, take, on):
+                word, srcs, section = take
+                to, said = tmp / (word or "") / out.name, []
+                to.parent.mkdir(exist_ok=True)
+                convert(srcs, spec, to, section=section, meta={**meta, "title": f"{meta['title']} ({word})"} if word else meta, cover=cover, chapters=chapters,
+                        duration=dur, gpu=gpu, on_pct=on, warn=said, song=change)
+                if know.get("bpm") or know.get("key"):
+                    try:
+                        song_tags(to, know.get("bpm"), know.get("key"))
+                    except Exception as e:
+                        sys.stderr.write(f"song tags: {e!r}\n")
+                if round_ and ext == "wav":
+                    loop.sign(to, int(want["loop"]), know["bpm"], know.get("key"))
+                return to, said
+            for (word, _, _), (to, said) in zip(takes, beside(one, takes, on_pct)):
+                warnings += [x for x in said if x not in warnings]
+                finish(to, f"{first} ({word}){whole[len(first):]}" if word else whole, ext=ext)
+                files[-1].update({k: v for k, v in know.items() if v})
+        for _, srcs, section in takes if fmt["kind"] != "audio" else ():
+            if split:
                 for i, c in enumerate(chapters, 1):
                     base = (i - 1) / len(chapters) * 100
                     convert(srcs, spec, out, section=[c["start"], c["end"]], cover=cover, gpu=gpu,
@@ -1601,16 +1650,6 @@ def download(ytdlp, req):
             else:
                 convert(srcs, spec, out, section=section, meta=meta, cover=cover, chapters=chapters,
                         duration=dur, gpu=gpu, on_pct=on_pct, warn=warnings, song=change)
-                if know.get("bpm") or know.get("key"):
-                    try:
-                        song_tags(out, know.get("bpm"), know.get("key"))
-                    except Exception as e:
-                        sys.stderr.write(f"song tags: {e!r}\n")
-                if fmt["kind"] == "audio" and round_ and ext == "wav":
-                    loop.sign(out, int(want["loop"]), know["bpm"], know.get("key"))
-            if word and not split:
-                finish(out, ext=ext)
-                files[-1].update({k: v for k, v in know.items() if v})
         if asked:
             kept = None
             if "list" in asked["shots"]["out"]:  # the list points at the clip, so the clip stays
@@ -1624,9 +1663,6 @@ def download(ytdlp, req):
         emit(ev="stage", stage="finish")
         if not split and not files:
             finish(out, ext=ext)
-            if not done:
-                files[0].update({k: v for k, v in know.items() if v})
-        stem = whole
         if fmt["kind"] == "audio" and not split and want.get("marks"):
             made = marks.beside(files, folder, stem, want["marks"], *goes)
             files += made

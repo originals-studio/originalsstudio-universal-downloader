@@ -28,7 +28,7 @@ def apple_row(i, port):
 
 
 class Ranged(SimpleHTTPRequestHandler):
-    mended = False
+    mended, seen = False, []
 
     def apple(self):
         """Stands in for Apple's public catalogue: lookup, a playlist page and covers."""
@@ -54,6 +54,7 @@ class Ranged(SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        Ranged.seen.append(self.path)
         if self.path.startswith("/apple/"):
             return self.apple()
         p = Path(self.translate_path(re.sub(r"/(big|reel)-\w+", r"/\1", self.path)))
@@ -141,6 +142,22 @@ def test_tempo_and_wave_from_one_download(env):
     assert [x["ev"] for x in m if x["ev"] in ("wave", "result")] == ["wave", "result"]
     drawn = next(x for x in m if x["ev"] == "wave")["value"]
     assert drawn == call("wave", "", src=v["_src"])[-1]["value"] and max(drawn[0] + drawn[1]) == 250
+
+
+def test_the_sound_just_heard_is_not_fetched_again(env, tmp_path):
+    """What came in to draw the wave is the very stream a download takes: it starts with a whole file, and the file is the same."""
+    url, place = "https://fake.test/beat-sized", Path(os.environ["OL_HOME"]) / "data/sounds"
+    v, md5 = call("probe", url)[-1]["value"], lambda f: subprocess.check_output(["ffmpeg", "-v", "error", "-i", f[0]["path"], "-map", "0:a:0", "-c", "copy", "-f", "md5", "-"])
+    fresh = md5(get(tmp_path / "1", url, format="orig"))
+    assert v["_src"]["url"].endswith("/beat.webm") and not place.exists()
+    assert call("song", "", src=v["_src"], told=v["told"])[-1]["value"]["bpm"] == 128
+    kept = list(place.iterdir())
+    assert len(kept) == 1 and kept[0].read_bytes() == (MEDIA / "beat.webm").read_bytes()
+    Ranged.seen.clear()
+    assert call("wave", "", src=v["_src"])[-1]["ev"] == "result"
+    assert md5(get(tmp_path / "2", url, format="orig")) == fresh and not [x for x in Ranged.seen if "beat" in x]
+    kept[0].write_bytes(b"half")  # not whole: fetched as ever
+    assert md5(get(tmp_path / "3", url, format="orig")) == fresh and [x for x in Ranged.seen if "beat.webm" in x]
 
 
 def test_probe_playlist(env):
